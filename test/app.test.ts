@@ -41,6 +41,7 @@ export function makeDeps(patch: Partial<Deps> = {}): Deps & { sent: Mail[]; queu
       podPath: "/workspace/ComfyUI/output/z-image-turbo_00001_.png",
     }),
     readPodToken: async () => "token-de-teste",
+    probePod: async () => true,
     loadMedia: async () => Buffer.from("entrada"),
     signMedia: async (name) => `https://signed.example/${name}`,
     deleteMedia: async (name) => {
@@ -568,6 +569,131 @@ test("a home mostra as tres imagens mais novas de qualquer conta", async () => {
   const hidden = await handle({ method: "GET", path: "/v1/community/velha", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(hidden.status, 404);
 });
+
+test("o worker usa o pod saudavel e espera quando todos estao fora", async () => {
+  const deps = makeDeps();
+  deps.config = { ...deps.config, role: "worker" };
+  const used: string[] = [];
+  deps.runPod = async (input) => {
+    used.push(input.baseUrl);
+    return { bytes: Buffer.from("png"), contentType: "image/png", podPath: "/out.png" };
+  };
+  deps.probePod = async (pod) => pod.id === "h100-1";
+  const pod = {
+    name: "pod",
+    enabled: true,
+    token_secret: "segredo",
+    max_concurrent: 1,
+    workflows: ["zimage_t2i"],
+    image_timeout_seconds: 480,
+    video_timeout_seconds: 900,
+  };
+  await deps.store.savePod({ ...pod, id: "a6000-sp-1", base_url: "https://a6000.example" });
+  await deps.store.savePod({ ...pod, id: "h100-1", base_url: "https://h100.example" });
+  await deps.store.saveUser({
+    id: "user1234user1234",
+    email: "ana@invente.ai",
+    password_hash: null,
+    google_sub: null,
+    email_verified: true,
+    created_at: now.toISOString(),
+    token_balance: 20,
+  });
+  await deps.store.saveJob({
+    id: "jobsaudavel12345",
+    user_id: "user1234user1234",
+    status: "queued",
+    stage: "queued",
+    progress: 0,
+    created_at: now.toISOString(),
+    updated_at: now.toISOString(),
+    started_at: null,
+    timeout_seconds: 480,
+    prompt: "um gato",
+    workflow: "zimage_t2i",
+    kind: "image",
+    seed: 1,
+    image_asset_id: null,
+    video_asset_id: null,
+    width: null,
+    height: null,
+    duration_seconds: null,
+    aspect_ratio: null,
+    pod_id: null,
+    asset_id: null,
+    error: null,
+    pod_path: null,
+    mode: "manual",
+    token_cost: 10,
+    tokens_state: "held",
+  });
+  const done = await handle(task("jobsaudavel12345"), deps);
+  assert.equal(done.status, 200);
+  assert.deepEqual(used, ["https://h100.example"]);
+  assert.equal((await deps.store.findJob("jobsaudavel12345"))?.pod_id, "h100-1");
+  deps.probePod = async () => false;
+  await deps.store.saveJob({
+    ...(await deps.store.findJob("jobsaudavel12345"))!,
+    id: "jobfora123456789",
+    status: "queued",
+    stage: "queued",
+    progress: 0,
+    pod_id: null,
+    asset_id: null,
+    error: null,
+    tokens_state: "held",
+  });
+  const waited = await handle(task("jobfora123456789"), deps);
+  assert.equal(waited.status, 200);
+  assert.equal((waited.body as { delayed?: boolean }).delayed, true);
+  assert.equal((await deps.store.findJob("jobfora123456789"))?.status, "queued");
+});
+
+test("a galeria guarda tag e move varias imagens de pasta", async () => {
+  const deps = makeDeps();
+  await handle(post("/v1/auth/register", { email: "ana@invente.ai", password: "senha-forte" }), deps);
+  const token = deps.sent[0].text.match(/token=([^&\s]+)/)?.[1] || "";
+  await handle(post("/v1/auth/verify", { token }), deps);
+  const logged = await handle(post("/v1/auth/login", { email: "ana@invente.ai", password: "senha-forte" }), deps);
+  const cookies = { invente_session: cookieOf(logged.headers["set-cookie"]) };
+  const account = await deps.store.findUserByEmail("ana@invente.ai");
+  if (!account) throw new Error("conta ausente");
+  const asset = {
+    user_id: account.id,
+    content_type: "image/png",
+    job_id: "job",
+    kind: "image" as const,
+    workflow: "zimage_t2i",
+    mode: "manual" as const,
+    prompt: "um barco vermelho no lago ao amanhecer",
+    created_at: now.toISOString(),
+    object_name: "invente.ai/users/ana/images/um.png",
+  };
+  await deps.store.saveAsset({ ...asset, id: "imgumimgumimgum1" });
+  await deps.store.saveAsset({ ...asset, id: "imgdoisimgdois12", object_name: "invente.ai/users/ana/images/dois.png" });
+  const tagged = await handle({ ...post("/v1/gallery/imgumimgumimgum1", {}), method: "PATCH", body: { tags: ["barco", "amanhecer"] }, cookies }, deps);
+  assert.equal(tagged.status, 200);
+  const organized = await handle({ method: "POST", path: "/v1/gallery/organize", query: new URLSearchParams(), headers: {}, body: { ids: ["imgumimgumimgum1", "imgdoisimgdois12"], folder: "Campanha" }, cookies }, deps);
+  assert.equal(organized.status, 200);
+  assert.deepEqual((organized.body as { ids: string[]; folder: string }).ids, ["imgumimgumimgum1", "imgdoisimgdois12"]);
+  const listed = await handle({ method: "GET", path: "/v1/gallery", query: new URLSearchParams(), headers: {}, body: undefined, cookies }, deps);
+  const items = (listed.body as { items: { id: string; tags: string[]; folder: string | null; prompt: string }[] }).items;
+  const first = items.find((item) => item.id === "imgumimgumimgum1");
+  assert.deepEqual(first?.tags, ["barco", "amanhecer"]);
+  assert.equal(first?.folder, "Campanha");
+  assert.match(first?.prompt || "", /barco vermelho/);
+});
+
+function task(jobId: string) {
+  return {
+    method: "POST",
+    path: "/v1/tasks/jobs",
+    query: new URLSearchParams(),
+    headers: { "x-cloudtasks-queuename": "inventa-jobs" },
+    body: { jobId },
+    cookies: {},
+  };
+}
 
 function post(path: string, body: unknown) {
   return { method: "POST", path, query: new URLSearchParams(), headers: {}, body, cookies: {} };

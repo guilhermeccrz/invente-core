@@ -1,5 +1,6 @@
 import { loadConfig } from "./config.js";
 import { executeComfy } from "./comfy.js";
+import { comfyReady } from "./podHealth.js";
 import { disabledMailer } from "./email/notify.js";
 import { resendMailer } from "./email/resend.js";
 import { exchangeGoogleCode } from "./providers.js";
@@ -18,6 +19,7 @@ const deps: Deps = {
   enqueue: async () => "skipped",
   runPod: (input) => executeComfy(input),
   readPodToken: async (name) => (config.dataBackend === "firestore" ? readSecret(config.projectId, name) : config.podToken),
+  probePod: async (pod, token) => comfyReady(pod.base_url, token),
   loadMedia: async () => {
     throw new Error("storage_nao_configurado");
   },

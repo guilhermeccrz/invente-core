@@ -55,6 +55,8 @@ export type Asset = {
   prompt: string;
   mode: "auto" | "manual";
   deleted_at?: string | null;
+  tags?: string[];
+  folder?: string | null;
 };
 
 export type TokenReason = "geracao" | "estorno" | "credito_manual";

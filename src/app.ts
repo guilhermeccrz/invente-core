@@ -54,6 +54,7 @@ export type Deps = {
   enqueue: (jobId: string, delaySeconds?: number) => Promise<"sent" | "skipped">;
   runPod: (input: PodRun) => Promise<PodResult>;
   readPodToken: (secretName: string) => Promise<string>;
+  probePod: (pod: Pod, token: string) => Promise<boolean>;
   loadMedia: (name: string) => Promise<Buffer>;
   signMedia: (name: string) => Promise<string>;
   deleteMedia: (name: string) => Promise<void>;
@@ -100,6 +101,8 @@ async function route(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (method === "GET" && path === "/v1/me") return me(req, deps);
   if (method === "GET" && path === "/v1/workflows") return listWorkflows(deps);
   if (method === "GET" && path === "/v1/gallery") return listGallery(req, deps);
+  if (method === "POST" && path === "/v1/gallery/organize") return organizeGallery(req, deps);
+  if (method === "PATCH" && path.startsWith("/v1/gallery/")) return patchGalleryItem(req, deps, path.slice("/v1/gallery/".length));
   if (method === "GET" && path === "/v1/community") return listCommunity(deps);
   if (method === "GET" && path.startsWith("/v1/community/")) return readCommunityImage(deps, path.slice("/v1/community/".length));
   if (method === "POST" && path.startsWith("/v1/gallery/") && path.endsWith("/restore")) return restoreGalleryItem(req, deps, path.slice("/v1/gallery/".length, -"/restore".length));
@@ -405,21 +408,41 @@ async function getJob(req: AppRequest, deps: Deps, id: string): Promise<AppRespo
   return json(200, { ...present(job, deps.now()), result_url: resultUrl });
 }
 
+async function claimReadyPod(job: Job, deps: Deps): Promise<Pod | "none" | "down" | "busy" | "skip"> {
+  const pods = (await deps.store.listPods())
+    .filter((item) => item.enabled && podRuns(item.workflows, job.workflow))
+    .sort((left, right) => left.id.localeCompare(right.id));
+  if (pods.length === 0) return "none";
+  const checks = await Promise.all(
+    pods.map(async (pod) => {
+      const token = await deps.readPodToken(pod.token_secret);
+      return token && (await deps.probePod(pod, token)) ? pod : null;
+    }),
+  );
+  const ready = checks.filter((pod): pod is Pod => pod !== null).sort((left, right) => left.id.localeCompare(right.id));
+  if (ready.length === 0) return "down";
+  for (const pod of ready) {
+    const claim = await deps.store.claimJob(job.id, pod.id, pod.max_concurrent);
+    if (claim === "claimed") return pod;
+    if (claim !== "busy") return "skip";
+  }
+  return "busy";
+}
+
 async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (deps.config.role !== "worker") return json(404, { error: "nao_encontrado" });
   if (req.headers["x-cloudtasks-queuename"] !== deps.config.tasksQueue) return json(403, { error: "fila_invalida" });
   const jobId = readString(req.body, "jobId");
   const job = jobId ? await deps.store.findJob(jobId) : null;
   if (!job || job.status === "done" || job.status === "error" || job.status === "running") return json(200, { ok: true, ignored: true });
-  const pod = (await deps.store.listPods()).find((item) => item.enabled && podRuns(item.workflows, job.workflow));
-  if (!pod) return failJob(job, deps, "pod_not_configured", true);
-  const claim = await deps.store.claimJob(job.id, pod.id, pod.max_concurrent);
-  if (claim === "busy") {
+  const pod = await claimReadyPod(job, deps);
+  if (pod === "none") return failJob(job, deps, "pod_not_configured", true);
+  if (pod === "down" || pod === "busy") {
     const again = await deps.enqueue(job.id, 30);
     if (again !== "sent") return json(503, { error: "fila_ocupada" });
     return json(200, { ok: true, delayed: true });
   }
-  if (claim !== "claimed") return json(200, { ok: true, ignored: true });
+  if (pod === "skip") return json(200, { ok: true, ignored: true });
   job.status = "running";
   job.stage = "preparing";
   job.progress = 15;
@@ -669,6 +692,8 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
       job_id: asset.job_id,
       result_url: resultUrl,
       media_path: `/v1/media/${asset.id}`,
+      tags: asset.tags || [],
+      folder: asset.folder || null,
     });
   }
   return json(200, { items });
@@ -687,6 +712,70 @@ async function deleteGalleryItem(req: AppRequest, deps: Deps, id: string): Promi
   asset.deleted_at = deps.now().toISOString();
   await deps.store.saveAsset(asset);
   return { status: 204, headers: {} };
+}
+
+function cleanLabel(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim().replace(/\s+/g, " ");
+  if (!text || text.length > max) return null;
+  return text;
+}
+
+function cleanTags(value: unknown): string[] | "invalid" {
+  if (!Array.isArray(value) || value.length > 12) return "invalid";
+  const tags: string[] = [];
+  for (const item of value) {
+    const tag = cleanLabel(item, 32);
+    if (!tag) return "invalid";
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+  return tags;
+}
+
+function cleanFolder(value: unknown): string | null | "invalid" {
+  if (value === null || value === "") return null;
+  const folder = cleanLabel(value, 40);
+  return folder || "invalid";
+}
+
+async function patchGalleryItem(req: AppRequest, deps: Deps, id: string): Promise<AppResponse> {
+  const user = await currentUser(req, deps);
+  if (!user) return json(401, { error: "sem_sessao" });
+  const asset = await deps.store.findAsset(id);
+  if (!asset || asset.user_id !== user.id || asset.deleted_at) return json(404, { error: "nao_encontrado" });
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || (body.tags === undefined && body.folder === undefined)) return json(400, { error: "dados_invalidos" });
+  if (body.tags !== undefined) {
+    const tags = cleanTags(body.tags);
+    if (tags === "invalid") return json(400, { error: "dados_invalidos" });
+    asset.tags = tags;
+  }
+  if (body.folder !== undefined) {
+    const folder = cleanFolder(body.folder);
+    if (folder === "invalid") return json(400, { error: "dados_invalidos" });
+    asset.folder = folder;
+  }
+  await deps.store.saveAsset(asset);
+  return json(200, { id: asset.id, tags: asset.tags || [], folder: asset.folder || null });
+}
+
+async function organizeGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
+  const user = await currentUser(req, deps);
+  if (!user) return json(401, { error: "sem_sessao" });
+  const body = req.body as Record<string, unknown> | undefined;
+  const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+  if (!body || ids.length === 0 || ids.length > 40 || body.folder === undefined) return json(400, { error: "dados_invalidos" });
+  const folder = cleanFolder(body.folder);
+  if (folder === "invalid") return json(400, { error: "dados_invalidos" });
+  const moved: string[] = [];
+  for (const id of ids) {
+    const asset = await deps.store.findAsset(id);
+    if (!asset || asset.user_id !== user.id || asset.deleted_at) continue;
+    asset.folder = folder;
+    await deps.store.saveAsset(asset);
+    moved.push(id);
+  }
+  return json(200, { ids: moved, folder });
 }
 
 async function restoreGalleryItem(req: AppRequest, deps: Deps, id: string): Promise<AppResponse> {
@@ -883,7 +972,7 @@ function corsHeaders(origin: string, appUrl: string): Record<string, string> {
     "access-control-allow-origin": origin,
     "access-control-allow-credentials": "true",
     "access-control-allow-headers": "content-type, authorization",
-    "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
+    "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
     vary: "Origin",
   };
 }
