@@ -11,7 +11,7 @@ import { hashToken, newId, newToken, readSession, readUpload, signSession, signU
 import { docsHtml, openApiSpec } from "./openapi.js";
 import type { Asset, Job, JobStage, Pod, Store, User } from "./store.js";
 import { swaggerFile } from "./swagger.js";
-import { applyFrameSize, applyMinimaxSettings, allowedFrame, allowedMinimaxAspect, allowedMinimaxSeconds, IMAGE_FRAMES, patchWorkflow } from "./workflow.js";
+import { applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, allowedFlux3Cfg, allowedFlux3Steps, allowedFrame, allowedLtxFps, allowedLtxFrame, allowedLtxSeconds, allowedMinimaxAspect, allowedMinimaxSeconds, IMAGE_FRAMES, patchWorkflow } from "./workflow.js";
 
 const ALLOWED_ORIGINS = new Set(["https://invente.ai", "https://www.invente.ai", "http://localhost:3000"]);
 const MAX_ITEMS = 4;
@@ -349,6 +349,11 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
         height: item.height,
         duration_seconds: item.duration_seconds,
         aspect_ratio: item.aspect_ratio,
+        last_image_asset_id: item.last_image_asset_id,
+        fps: item.fps,
+        steps: item.steps,
+        cfg: item.cfg,
+        upsampler: item.upsampler,
         pod_id: null,
         asset_id: null,
         error: null,
@@ -504,11 +509,15 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
   if (!token) throw new Error("pod_not_configured");
   let imageName: string | null = null;
   let videoName: string | null = null;
+  let lastImageName: string | null = null;
   if (job.image_asset_id && loaded.manifest.load_image) {
     imageName = await uploadAsset(deps, pod, token, job.user_id, job.image_asset_id);
   }
   if (job.video_asset_id && loaded.manifest.load_video) {
     videoName = await uploadAsset(deps, pod, token, job.user_id, job.video_asset_id);
+  }
+  if (job.last_image_asset_id && spec.last_frame) {
+    lastImageName = await uploadAsset(deps, pod, token, job.user_id, job.last_image_asset_id);
   }
   const prompt = patchWorkflow(loaded.prompt, loaded.manifest, {
     prompt: job.prompt,
@@ -518,11 +527,27 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
     disconnectImage: spec.drops_image === true && !job.image_asset_id,
   });
   if (job.width && job.height) applyFrameSize(prompt, graph, job.width, job.height);
-  if (graph === "minimax_i2v") {
+  if (graph === "minimax_i2v" || graph === "minimax_i2v_bf16") {
     applyMinimaxSettings(prompt, {
       seconds: job.duration_seconds || 5,
       aspect: job.aspect_ratio || "1:1 (Square)",
       scaleReference: Boolean(imageName),
+      lastImageName,
+    });
+  }
+  if (graph === "ltx2_3_i2v") {
+    applyLtxSettings(prompt, {
+      seconds: job.duration_seconds || 5,
+      fps: job.fps || 25,
+      width: job.width || 1280,
+      height: job.height || 720,
+    });
+  }
+  if (graph === "flux3_klein_t2i" && (job.steps || job.cfg || job.upsampler != null)) {
+    applyFlux3Settings(prompt, {
+      steps: job.steps || 50,
+      cfg: job.cfg || 3.5,
+      upsampler: job.upsampler ?? true,
     });
   }
   const timeoutMs = (job.kind === "video" ? pod.video_timeout_seconds : pod.image_timeout_seconds) * 1000;
@@ -599,6 +624,10 @@ async function validateAssets(deps: Deps, userId: string, item: Item): Promise<s
   if (item.video_asset_id) {
     const asset = await deps.store.findAsset(item.video_asset_id);
     if (!asset || asset.user_id !== userId || asset.kind !== "video" || asset.deleted_at) return "asset_ausente";
+  }
+  if (item.last_image_asset_id) {
+    const asset = await deps.store.findAsset(item.last_image_asset_id);
+    if (!asset || asset.user_id !== userId || asset.kind !== "image" || asset.deleted_at) return "asset_ausente";
   }
   return null;
 }
@@ -809,12 +838,14 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
     const video = readNullable(entry, "video_asset_id");
     if (spec.image === "required" && !image) return { error: "asset_ausente", status: 400 };
     if (spec.video === "required" && !video) return { error: "asset_ausente", status: 400 };
-    const frame = readFrame(entry);
+    const frame = readFrame(entry, choice.workflow);
     if (frame === "invalid") return { error: "dados_invalidos", status: 400 };
     const count = readCount(entry);
     if (count === null || (choice.kind === "video" && count > 1)) return { error: "dados_invalidos", status: 400 };
     const options = readVideoOptions(entry, choice.workflow);
     if (options === "invalid") return { error: "dados_invalidos", status: 400 };
+    const lastImage = readNullable(entry, "last_image_asset_id");
+    if (lastImage && !spec.last_frame) return { error: "dados_invalidos", status: 400 };
     const seed = readSeed(entry);
     for (let index = 0; index < count; index += 1) {
       items.push({
@@ -831,6 +862,11 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
         height: frame?.height ?? null,
         duration_seconds: options.seconds,
         aspect_ratio: options.aspect,
+        last_image_asset_id: lastImage,
+        fps: options.fps,
+        steps: options.steps,
+        cfg: options.cfg,
+        upsampler: options.upsampler,
       });
     }
   }
@@ -1001,6 +1037,11 @@ type Item = {
   height: number | null;
   duration_seconds: number | null;
   aspect_ratio: string | null;
+  last_image_asset_id: string | null;
+  fps: number | null;
+  steps: number | null;
+  cfg: number | null;
+  upsampler: boolean | null;
 };
 
 function readString(body: unknown, key: string): string {
@@ -1020,29 +1061,55 @@ function readCount(body: unknown): number | null {
   return value;
 }
 
-function readFrame(body: unknown): { width: number; height: number } | null | "invalid" {
+function readFrame(body: unknown, workflow: string): { width: number; height: number } | null | "invalid" {
   if (!body || typeof body !== "object") return null;
   const record = body as Record<string, unknown>;
   if (record.width == null && record.height == null) return null;
   if (typeof record.width !== "number" || typeof record.height !== "number") return "invalid";
-  if (!allowedFrame(record.width, record.height)) return "invalid";
+  const allowed = workflow === "ltx2_3_i2v" ? allowedLtxFrame(record.width, record.height) : allowedFrame(record.width, record.height);
+  if (!allowed) return "invalid";
   return { width: record.width, height: record.height };
 }
 
-function readVideoOptions(body: unknown, workflow: string): { seconds: number | null; aspect: string | null } | "invalid" {
-  if (!body || typeof body !== "object") return { seconds: null, aspect: null };
+function readVideoOptions(body: unknown, workflow: string): { seconds: number | null; aspect: string | null; fps: number | null; steps: number | null; cfg: number | null; upsampler: boolean | null } | "invalid" {
+  const empty = { seconds: null, aspect: null, fps: null, steps: null, cfg: null, upsampler: null };
+  if (!body || typeof body !== "object") return empty;
   const record = body as Record<string, unknown>;
   const sentSeconds = record.duration_seconds != null;
   const sentAspect = typeof record.aspect_ratio === "string" && record.aspect_ratio.length > 0;
-  if (workflow !== "minimax_i2v") {
-    if (sentSeconds || sentAspect) return "invalid";
-    return { seconds: null, aspect: null };
+  const sentFps = record.fps != null;
+  const sentSteps = record.steps != null;
+  const sentCfg = record.cfg != null;
+  const sentUpsampler = record.upsampler != null;
+  const minimax = workflow === "minimax_i2v" || workflow === "minimax_i2v_bf16";
+  if (minimax) {
+    if (sentFps || sentSteps || sentCfg || sentUpsampler) return "invalid";
+    const seconds = sentSeconds ? record.duration_seconds : 5;
+    const aspect = sentAspect ? record.aspect_ratio : "1:1 (Square)";
+    if (typeof seconds !== "number" || !Number.isInteger(seconds) || !allowedMinimaxSeconds(seconds)) return "invalid";
+    if (typeof aspect !== "string" || !allowedMinimaxAspect(aspect)) return "invalid";
+    return { ...empty, seconds, aspect };
   }
-  const seconds = sentSeconds ? record.duration_seconds : 5;
-  const aspect = sentAspect ? record.aspect_ratio : "1:1 (Square)";
-  if (typeof seconds !== "number" || !Number.isInteger(seconds) || !allowedMinimaxSeconds(seconds)) return "invalid";
-  if (typeof aspect !== "string" || !allowedMinimaxAspect(aspect)) return "invalid";
-  return { seconds, aspect };
+  if (workflow === "ltx2_3_i2v") {
+    if (sentAspect || sentSteps || sentCfg || sentUpsampler) return "invalid";
+    const seconds = sentSeconds ? record.duration_seconds : 5;
+    const fps = sentFps ? record.fps : 25;
+    if (typeof seconds !== "number" || !Number.isInteger(seconds) || !allowedLtxSeconds(seconds)) return "invalid";
+    if (typeof fps !== "number" || !Number.isInteger(fps) || !allowedLtxFps(fps)) return "invalid";
+    return { ...empty, seconds, fps };
+  }
+  if (workflow === "flux3_klein_t2i") {
+    if (sentSeconds || sentAspect || sentFps) return "invalid";
+    const steps = sentSteps ? record.steps : 50;
+    const cfg = sentCfg ? record.cfg : 3.5;
+    const upsampler = sentUpsampler ? record.upsampler : true;
+    if (typeof steps !== "number" || !allowedFlux3Steps(steps)) return "invalid";
+    if (typeof cfg !== "number" || !allowedFlux3Cfg(cfg)) return "invalid";
+    if (typeof upsampler !== "boolean") return "invalid";
+    return { ...empty, steps, cfg, upsampler };
+  }
+  if (sentSeconds || sentAspect || sentFps || sentSteps || sentCfg || sentUpsampler) return "invalid";
+  return empty;
 }
 
 function readSeed(body: unknown): number | null {

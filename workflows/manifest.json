@@ -107,7 +107,7 @@
     "kind": "video",
     "prompt": [
       {
-        "node": "672_581",
+        "node": "672_585",
         "input": "text"
       }
     ],
@@ -126,5 +126,89 @@
       "input": "file"
     },
     "output_node": "246"
+  },
+  "minimax_i2v_bf16": {
+    "kind": "video",
+    "prompt": [
+      {
+        "node": "105_104",
+        "input": "prompt"
+      }
+    ],
+    "seeds": [
+      {
+        "node": "105_15",
+        "input": "noise_seed"
+      }
+    ],
+    "load_image": {
+      "node": "114",
+      "input": "image"
+    },
+    "load_video": null,
+    "output_node": "92"
+  },
+  "wan_animate_bf16": {
+    "kind": "video",
+    "prompt": [
+      {
+        "node": "672_585",
+        "input": "text"
+      }
+    ],
+    "seeds": [
+      {
+        "node": "672_597",
+        "input": "noise_seed"
+      }
+    ],
+    "load_image": {
+      "node": "189",
+      "input": "image"
+    },
+    "load_video": {
+      "node": "240",
+      "input": "file"
+    },
+    "output_node": "246"
+  },
+  "ltx2_3_i2v": {
+    "kind": "video",
+    "prompt": [
+      {
+        "node": "320_319",
+        "input": "value"
+      }
+    ],
+    "seeds": [
+      {
+        "node": "320_277",
+        "input": "noise_seed"
+      }
+    ],
+    "load_image": {
+      "node": "269",
+      "input": "image"
+    },
+    "load_video": null,
+    "output_node": "75"
+  },
+  "flux3_klein_t2i": {
+    "kind": "image",
+    "prompt": [
+      {
+        "node": "18_17",
+        "input": "value"
+      }
+    ],
+    "seeds": [
+      {
+        "node": "18_7",
+        "input": "seed"
+      }
+    ],
+    "load_image": null,
+    "load_video": null,
+    "output_node": "9"
   }
 }

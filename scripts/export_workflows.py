@@ -18,6 +18,10 @@ FILES = {
     "wan_animate": ("video", "video_wan_animate2.json"),
 }
 MEDIA = {"IMAGE", "VIDEO", "AUDIO", "MASK", "LATENT", "MODEL", "CLIP", "VAE", "CONDITIONING"}
+
+
+def is_media_type(type_name) -> bool:
+    return any(part.strip() in MEDIA for part in str(type_name).split(","))
 SKIP = {"MarkdownNote", "Note", "Reroute"}
 MODES = {"fixed", "increment", "decrement", "randomize"}
 
@@ -45,7 +49,10 @@ def parse_link(link):
 
 
 def is_widget(spec):
-    return isinstance(spec, list) and bool(spec) and (isinstance(spec[0], list) or spec[0] in ("INT", "FLOAT", "STRING", "BOOLEAN"))
+    if not isinstance(spec, list) or not spec:
+        return False
+    kind = spec[0]
+    return isinstance(kind, list) or kind in ("INT", "FLOAT", "STRING", "BOOLEAN", "COMBO")
 
 
 def control_after(spec):
@@ -193,7 +200,7 @@ def expand_sub(outer, sub, prompt, outputs, info, outer_links, prompt_targets, s
     index = 0
     slot_values = {}
     for slot, item in enumerate(outer.get("inputs") or []):
-        if item.get("type") in MEDIA:
+        if is_media_type(item.get("type")):
             if item.get("link") is not None:
                 slot_values[slot] = ("link", item["link"])
             else:

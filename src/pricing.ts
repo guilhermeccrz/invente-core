@@ -1,6 +1,6 @@
 import type { CatalogItem, MediaKind } from "./catalog.js";
 import { findWorkflow } from "./catalog.js";
-import { minimaxSettings } from "./workflow.js";
+import { modelSettings, type ModelSettings } from "./workflow.js";
 
 /** USD por hora do pod. Hoje a A6000 sai a 0,70. Troca com POD_USD_PER_HOUR. */
 export const DEFAULT_POD_USD_PER_HOUR = 0.7;
@@ -23,8 +23,13 @@ export const AVERAGE_SECONDS = {
   zimage_t2i: 24,
   flux2_t2i: 242,
   qwen_image_2_1_t2i: 756,
+  // Flux 3, LTX e as variantes BF16 ainda não têm corrida medida. O número é o do irmão mais próximo.
+  flux3_klein_t2i: 242,
   minimax_i2v: 486,
+  minimax_i2v_bf16: 486,
+  ltx2_3_i2v: 486,
   wan_animate: 282,
+  wan_animate_bf16: 282,
 } as const;
 
 /**
@@ -39,16 +44,24 @@ export const MARKET_USD = {
   zimage_t2i: 0.01,
   flux2_t2i: 0.03,
   qwen_image_2_1_t2i: 0.04,
+  flux3_klein_t2i: 0.03,
   minimax_i2v: 0.2,
+  minimax_i2v_bf16: 0.2,
+  ltx2_3_i2v: 0.2,
   wan_animate: 0.25,
+  wan_animate_bf16: 0.25,
 } as const;
 
 const LABEL: Record<string, string> = {
-  zimage_t2i: "Z-Image",
-  flux2_t2i: "Flux 2",
-  qwen_image_2_1_t2i: "Qwen Image 2.1",
-  minimax_i2v: "MiniMax",
-  wan_animate: "Wan Animate",
+  zimage_t2i: "Z-Image BF16",
+  flux2_t2i: "Flux 2 FP8",
+  qwen_image_2_1_t2i: "Qwen Image 2.1 INT8",
+  flux3_klein_t2i: "Flux 3 Klein INT8",
+  minimax_i2v: "MiniMax INT8",
+  minimax_i2v_bf16: "MiniMax BF16",
+  ltx2_3_i2v: "LTX 2.3 FP8",
+  wan_animate: "Wan Animate INT8",
+  wan_animate_bf16: "Wan Animate BF16",
   image_auto: "Auto",
   video_auto: "Auto",
 };
@@ -73,7 +86,7 @@ export type Quote = {
   gpu_usd: number;
   market_usd: number;
   needs: { prompt: CatalogItem["prompt"]; image: CatalogItem["image"]; video: CatalogItem["video"] };
-  settings?: ReturnType<typeof minimaxSettings>;
+  settings?: ModelSettings;
 };
 
 export type ResolvedChoice = {
@@ -126,7 +139,7 @@ export function quoteModel(id: ModelId, rates: Rates = defaultRates()): Quote {
     gpu_usd: gpu,
     market_usd: market,
     needs: { prompt: spec.prompt, image: spec.image, video: spec.video },
-    settings: id === "minimax_i2v" ? minimaxSettings() : undefined,
+    settings: modelSettings(id),
   };
 }
 
@@ -150,7 +163,7 @@ export function quoteAuto(kind: MediaKind, rates: Rates = defaultRates()): Quote
     gpu_usd: gpuUsd(seconds, rates),
     market_usd: money(mean(ids.map((id) => MARKET_USD[id]))),
     needs: { prompt: spec.prompt, image: spec.image, video: spec.video },
-    settings: runs === "minimax_i2v" ? minimaxSettings() : undefined,
+    settings: modelSettings(runs),
   };
 }
 

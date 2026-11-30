@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { executeComfy } from "../src/comfy.js";
 import { generatingProgress } from "../src/progress.js";
-import { applyFrameSize, applyMinimaxSettings, patchWorkflow, type WorkflowManifest } from "../src/workflow.js";
+import { applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, patchWorkflow, type WorkflowManifest } from "../src/workflow.js";
 import { executionWorkflow, loadWorkflow } from "../src/catalog.js";
 
 test("progresso sobe com o tempo e para em 90", () => {
@@ -77,6 +77,49 @@ test("minimax guarda segundos e proporcao e escala a foto de referencia", () => 
   assert.equal(textOnly["114"], undefined);
   assert.equal(textOnly["105_104"].inputs.first_frame, undefined);
   assert.equal(textOnly.ref_scale, undefined);
+});
+
+test("minimax bf16 troca so o unet e aceita o ultimo quadro", () => {
+  const int8 = loadWorkflow("minimax_i2v");
+  const bf16 = loadWorkflow("minimax_i2v_bf16");
+  assert.equal(int8.prompt["105_6"].inputs.unet_name, "minimax_h3_fl2va_pruned_int8_convrot.safetensors");
+  assert.equal(bf16.prompt["105_6"].inputs.unet_name, "minimax_h3_fl2va_pruned_bf16.safetensors");
+  assert.equal(bf16.prompt["105_13"].inputs.clip_name, "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+  const patched = patchWorkflow(bf16.prompt, bf16.manifest, { prompt: "um barco", seed: 3, imageName: "a.png" });
+  applyMinimaxSettings(patched, { seconds: 6, aspect: "9:16 (Portrait Widescreen)", scaleReference: true, lastImageName: "b.png" });
+  assert.equal(patched["116"].inputs.image, "b.png");
+  assert.deepEqual(patched["105_104"].inputs.last_frame, ["ref_scale_last", 0]);
+  assert.deepEqual(patched["105_104"].inputs.first_frame, ["ref_scale", 0]);
+});
+
+test("ltx pede uma imagem, flux 3 nao pede imagem e wan bf16 pede imagem e video", () => {
+  const ltx = loadWorkflow("ltx2_3_i2v");
+  assert.equal(ltx.prompt["269"].class_type, "LoadImage");
+  assert.equal(ltx.prompt["320_316"].inputs.ckpt_name, "ltx-2.3-22b-dev-fp8.safetensors");
+  assert.equal(ltx.prompt["320_280"].inputs.sampler_name, "euler");
+  assert.equal(ltx.manifest.prompt[0].node, "320_319");
+  applyLtxSettings(ltx.prompt, { seconds: 8, fps: 24, width: 720, height: 1280 });
+  assert.equal(ltx.prompt["320_301"].inputs.value, 8);
+  assert.equal(ltx.prompt["320_300"].inputs.value, 24);
+  assert.equal(ltx.prompt["320_312"].inputs.value, 720);
+  const flux3 = loadWorkflow("flux3_klein_t2i");
+  assert.equal(Object.values(flux3.prompt).some((node) => node.class_type === "LoadImage"), false);
+  assert.equal(flux3.prompt["18_1"].inputs.unet_name, "flux3-image-klein-base-int8-convrot.safetensors");
+  assert.equal(flux3.prompt["19"].inputs.aspect_ratio, "1:1 (Square)");
+  assert.equal(flux3.prompt["19"].inputs.megapixels, 1);
+  assert.equal(flux3.manifest.prompt[0].node, "18_17");
+  applyFlux3Settings(flux3.prompt, { steps: 30, cfg: 2.5, upsampler: false });
+  applyFrameSize(flux3.prompt, "flux3_klein_t2i", 1344, 768);
+  assert.equal(flux3.prompt["18_7"].inputs.steps, 30);
+  assert.equal(flux3.prompt["18_7"].inputs.cfg, 2.5);
+  assert.equal(flux3.prompt["18_16"].inputs.switch, false);
+  assert.equal(flux3.prompt["18_6"].inputs.width, 1344);
+  const wan = loadWorkflow("wan_animate_bf16");
+  assert.equal(wan.prompt["672_578"].inputs.unet_name, "wan_animate_2_bf16.safetensors");
+  assert.equal(wan.prompt["189"].class_type, "LoadImage");
+  assert.equal(wan.prompt["240"].class_type, "LoadVideo");
+  assert.equal(wan.manifest.prompt[0].node, "672_585");
+  assert.equal(loadWorkflow("wan_animate").prompt["672_578"].inputs.unet_name, "wan_animate_2_int8_convrot.safetensors");
 });
 
 test("dimensao escolhida entra no latent do flux e do zimage", () => {

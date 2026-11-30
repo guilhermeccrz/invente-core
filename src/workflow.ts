@@ -38,6 +38,7 @@ const FRAME_NODES: Record<string, { node: string; width: string; height: string 
     { node: "98_47", width: "width", height: "height" },
     { node: "98_48", width: "width", height: "height" },
   ],
+  flux3_klein_t2i: [{ node: "18_6", width: "width", height: "height" }],
 };
 
 export const IMAGE_FRAMES = [
@@ -82,10 +83,81 @@ export function allowedMinimaxAspect(value: string): boolean {
   return MINIMAX_ASPECTS.some((item) => item.id === value);
 }
 
+export const LTX_SECONDS = [4, 5, 6, 8, 10] as const;
+export const LTX_FPS = [24, 25] as const;
+export const LTX_FRAMES = [
+  { label: "16:9 · 1280×720", width: 1280, height: 720 },
+  { label: "9:16 · 720×1280", width: 720, height: 1280 },
+  { label: "16:9 · 1920×1088", width: 1920, height: 1088 },
+  { label: "9:16 · 1088×1920", width: 1088, height: 1920 },
+] as const;
+
+export const FLUX3_STEPS = [20, 30, 40, 50] as const;
+export const FLUX3_CFGS = [1, 2, 2.5, 3.5, 4, 5] as const;
+
+export type ModelSettings = {
+  seconds?: number[];
+  default_seconds?: number;
+  aspects?: { id: string; label: string }[];
+  default_aspect?: string;
+  last_frame?: boolean;
+  fps?: number[];
+  default_fps?: number;
+  frames?: { label: string; width: number; height: number }[];
+  steps?: number[];
+  default_steps?: number;
+  cfgs?: number[];
+  default_cfg?: number;
+  upsampler?: boolean;
+};
+
+export function modelSettings(id: string): ModelSettings | undefined {
+  if (id === "minimax_i2v" || id === "minimax_i2v_bf16") return { ...minimaxSettings(), last_frame: true };
+  if (id === "ltx2_3_i2v") {
+    return {
+      seconds: [...LTX_SECONDS],
+      default_seconds: 5,
+      fps: [...LTX_FPS],
+      default_fps: 25,
+      frames: LTX_FRAMES.map((item) => ({ ...item })),
+    };
+  }
+  if (id === "flux3_klein_t2i") {
+    return {
+      steps: [...FLUX3_STEPS],
+      default_steps: 50,
+      cfgs: [...FLUX3_CFGS],
+      default_cfg: 3.5,
+      upsampler: true,
+    };
+  }
+  return undefined;
+}
+
+export function allowedLtxSeconds(value: number): boolean {
+  return (LTX_SECONDS as readonly number[]).includes(value);
+}
+
+export function allowedLtxFps(value: number): boolean {
+  return (LTX_FPS as readonly number[]).includes(value);
+}
+
+export function allowedLtxFrame(width: number, height: number): boolean {
+  return LTX_FRAMES.some((frame) => frame.width === width && frame.height === height);
+}
+
+export function allowedFlux3Steps(value: number): boolean {
+  return (FLUX3_STEPS as readonly number[]).includes(value);
+}
+
+export function allowedFlux3Cfg(value: number): boolean {
+  return (FLUX3_CFGS as readonly number[]).includes(value);
+}
+
 /** A foto de referência entra no tamanho que o seletor de proporção calculou. Sem isso o MiniMax recusa o primeiro quadro. */
 export function applyMinimaxSettings(
   prompt: ComfyPrompt,
-  input: { seconds: number; aspect: string; scaleReference: boolean },
+  input: { seconds: number; aspect: string; scaleReference: boolean; lastImageName?: string | null },
 ): void {
   const duration = prompt["105_111"];
   const resolution = prompt["115"];
@@ -93,18 +165,56 @@ export function applyMinimaxSettings(
   if (!duration || !resolution || !model) throw new Error("workflow_invalido");
   duration.inputs.value = input.seconds;
   resolution.inputs.aspect_ratio = input.aspect;
-  if (!input.scaleReference) return;
-  prompt.ref_scale = {
+  if (input.scaleReference) {
+    prompt.ref_scale = {
+      class_type: "ImageScale",
+      inputs: {
+        image: ["114", 0],
+        upscale_method: "lanczos",
+        width: ["115", 0],
+        height: ["115", 1],
+        crop: "center",
+      },
+    };
+    model.inputs.first_frame = ["ref_scale", 0];
+  }
+  if (!input.lastImageName) return;
+  prompt["116"] = { class_type: "LoadImage", inputs: { image: input.lastImageName } };
+  prompt.ref_scale_last = {
     class_type: "ImageScale",
     inputs: {
-      image: ["114", 0],
+      image: ["116", 0],
       upscale_method: "lanczos",
       width: ["115", 0],
       height: ["115", 1],
       crop: "center",
     },
   };
-  model.inputs.first_frame = ["ref_scale", 0];
+  model.inputs.last_frame = ["ref_scale_last", 0];
+}
+
+export function applyLtxSettings(
+  prompt: ComfyPrompt,
+  input: { seconds: number; fps: number; width: number; height: number },
+): void {
+  const seconds = prompt["320_301"];
+  const fps = prompt["320_300"];
+  const width = prompt["320_312"];
+  const height = prompt["320_299"];
+  if (!seconds || !fps || !width || !height) throw new Error("workflow_invalido");
+  seconds.inputs.value = input.seconds;
+  fps.inputs.value = input.fps;
+  width.inputs.value = input.width;
+  height.inputs.value = input.height;
+}
+
+export function applyFlux3Settings(prompt: ComfyPrompt, input: { steps: number; cfg: number; upsampler: boolean }): void {
+  const sampler = prompt["18_7"];
+  const choice = prompt["18_16"];
+  if (!sampler || !choice) throw new Error("workflow_invalido");
+  sampler.inputs.steps = input.steps;
+  sampler.inputs.cfg = input.cfg;
+  choice.inputs.switch = input.upsampler;
 }
 
 export function applyFrameSize(prompt: ComfyPrompt, workflowId: string, width: number, height: number): void {

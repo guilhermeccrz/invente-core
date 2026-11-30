@@ -514,7 +514,7 @@ test("flux sem foto entra na mesma maquina e nao vira outro modelo na lista", as
   const cookies = { invente_session: signSession({ sid: "sess1234sess1234", exp: Date.parse("2027-01-01T00:00:00.000Z") }, "teste-sessao-secreta") };
   const listed = await handle({ method: "GET", path: "/v1/workflows", query: new URLSearchParams(), headers: {}, body: undefined, cookies }, deps);
   const offers = (listed.body as { workflows: { id: string; label: string }[] }).workflows;
-  assert.equal(offers.filter((item) => item.label === "Flux 2").length, 1);
+  assert.equal(offers.filter((item) => item.label === "Flux 2 FP8").length, 1);
   assert.equal(offers.some((item) => item.id === "flux2_text_t2i"), false);
   const created = await handle({ ...post("/v1/generate", { items: [{ workflow: "flux2_text_t2i", prompt: "um gato", kind: "image" }] }), cookies }, deps);
   assert.equal(created.status, 202);

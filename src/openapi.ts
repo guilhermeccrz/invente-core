@@ -215,7 +215,7 @@ export function openApiSpec(publicApiUrl: string) {
             required: ["prompt"],
             properties: {
               prompt: { type: "string", maxLength: 2000 },
-              workflow: { type: "string", enum: ["zimage_t2i", "flux2_t2i", "qwen_image_2_1_t2i", "minimax_i2v", "wan_animate"] },
+              workflow: { type: "string", enum: ["zimage_t2i", "flux2_t2i", "qwen_image_2_1_t2i", "flux3_klein_t2i", "minimax_i2v", "minimax_i2v_bf16", "ltx2_3_i2v", "wan_animate", "wan_animate_bf16"] },
             },
           }),
           responses: { "202": { description: "Job na fila" }, "401": { description: "Sem sessão" } },

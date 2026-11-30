@@ -3,7 +3,17 @@ import path from "node:path";
 import type { ComfyPrompt } from "./comfy.js";
 import type { WorkflowManifest } from "./workflow.js";
 
-export type WorkflowId = "zimage_t2i" | "flux2_t2i" | "flux2_text_t2i" | "qwen_image_2_1_t2i" | "minimax_i2v" | "wan_animate";
+export type WorkflowId =
+  | "zimage_t2i"
+  | "flux2_t2i"
+  | "flux2_text_t2i"
+  | "qwen_image_2_1_t2i"
+  | "flux3_klein_t2i"
+  | "minimax_i2v"
+  | "minimax_i2v_bf16"
+  | "ltx2_3_i2v"
+  | "wan_animate"
+  | "wan_animate_bf16";
 export type MediaKind = "image" | "video";
 
 export type CatalogItem = {
@@ -13,6 +23,7 @@ export type CatalogItem = {
   image: "required" | "optional" | "no";
   video: "required" | "no";
   drops_image?: boolean;
+  last_frame?: boolean;
 };
 
 export const CATALOG: CatalogItem[] = [
@@ -20,8 +31,12 @@ export const CATALOG: CatalogItem[] = [
   { id: "flux2_t2i", kind: "image", prompt: "required", image: "optional", video: "no" },
   { id: "flux2_text_t2i", kind: "image", prompt: "required", image: "no", video: "no" },
   { id: "qwen_image_2_1_t2i", kind: "image", prompt: "required", image: "no", video: "no" },
-  { id: "minimax_i2v", kind: "video", prompt: "required", image: "optional", video: "no", drops_image: true },
+  { id: "flux3_klein_t2i", kind: "image", prompt: "required", image: "no", video: "no" },
+  { id: "minimax_i2v", kind: "video", prompt: "required", image: "optional", video: "no", drops_image: true, last_frame: true },
+  { id: "minimax_i2v_bf16", kind: "video", prompt: "required", image: "optional", video: "no", drops_image: true, last_frame: true },
+  { id: "ltx2_3_i2v", kind: "video", prompt: "required", image: "required", video: "no" },
   { id: "wan_animate", kind: "video", prompt: "optional", image: "required", video: "required" },
+  { id: "wan_animate_bf16", kind: "video", prompt: "optional", image: "required", video: "required" },
 ];
 
 export function findWorkflow(id: string): CatalogItem | null {

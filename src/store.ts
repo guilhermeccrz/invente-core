@@ -34,6 +34,11 @@ export type Job = {
   height: number | null;
   duration_seconds?: number | null;
   aspect_ratio?: string | null;
+  last_image_asset_id?: string | null;
+  fps?: number | null;
+  steps?: number | null;
+  cfg?: number | null;
+  upsampler?: boolean | null;
   pod_id: string | null;
   asset_id: string | null;
   error: string | null;
