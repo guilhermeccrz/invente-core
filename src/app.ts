@@ -543,7 +543,7 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
       height: job.height || 720,
     });
   }
-  if (graph === "flux3_klein_t2i" && (job.steps || job.cfg || job.upsampler != null)) {
+  if ((graph === "flux3_klein_t2i" || graph === "flux3_klein_edit") && (job.steps || job.cfg || job.upsampler != null)) {
     applyFlux3Settings(prompt, {
       steps: job.steps || 50,
       cfg: job.cfg || 3.5,

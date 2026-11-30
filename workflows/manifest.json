@@ -193,6 +193,27 @@
     "load_video": null,
     "output_node": "75"
   },
+  "flux3_klein_edit": {
+    "kind": "image",
+    "prompt": [
+      {
+        "node": "prompt",
+        "input": "value"
+      }
+    ],
+    "seeds": [
+      {
+        "node": "7",
+        "input": "seed"
+      }
+    ],
+    "load_image": {
+      "node": "54",
+      "input": "image"
+    },
+    "load_video": null,
+    "output_node": "9"
+  },
   "flux3_klein_t2i": {
     "kind": "image",
     "prompt": [

@@ -209,12 +209,20 @@ export function applyLtxSettings(
 }
 
 export function applyFlux3Settings(prompt: ComfyPrompt, input: { steps: number; cfg: number; upsampler: boolean }): void {
-  const sampler = prompt["18_7"];
-  const choice = prompt["18_16"];
-  if (!sampler || !choice) throw new Error("workflow_invalido");
-  sampler.inputs.steps = input.steps;
-  sampler.inputs.cfg = input.cfg;
-  choice.inputs.switch = input.upsampler;
+  const textSampler = prompt["18_7"];
+  const textChoice = prompt["18_16"];
+  if (textSampler && textChoice) {
+    textSampler.inputs.steps = input.steps;
+    textSampler.inputs.cfg = input.cfg;
+    textChoice.inputs.switch = input.upsampler;
+    return;
+  }
+  const editSampler = prompt["7"];
+  const editChoice = prompt["51"];
+  if (!editSampler || !editChoice) throw new Error("workflow_invalido");
+  editSampler.inputs.steps = input.steps;
+  editSampler.inputs.cfg = input.cfg;
+  editChoice.inputs.switch = !input.upsampler;
 }
 
 export function applyFrameSize(prompt: ComfyPrompt, workflowId: string, width: number, height: number): void {

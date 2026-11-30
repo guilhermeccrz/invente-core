@@ -92,7 +92,7 @@ test("minimax bf16 troca so o unet e aceita o ultimo quadro", () => {
   assert.deepEqual(patched["105_104"].inputs.first_frame, ["ref_scale", 0]);
 });
 
-test("ltx pede uma imagem, flux 3 nao pede imagem e wan bf16 pede imagem e video", () => {
+test("ltx pede uma imagem, flux 3 troca o grafo e wan bf16 pede imagem e video", () => {
   const ltx = loadWorkflow("ltx2_3_i2v");
   assert.equal(ltx.prompt["269"].class_type, "LoadImage");
   assert.equal(ltx.prompt["320_316"].inputs.ckpt_name, "ltx-2.3-22b-dev-fp8.safetensors");
@@ -114,6 +114,18 @@ test("ltx pede uma imagem, flux 3 nao pede imagem e wan bf16 pede imagem e video
   assert.equal(flux3.prompt["18_7"].inputs.cfg, 2.5);
   assert.equal(flux3.prompt["18_16"].inputs.switch, false);
   assert.equal(flux3.prompt["18_6"].inputs.width, 1344);
+  assert.equal(executionWorkflow("flux3_klein_t2i", false), "flux3_klein_t2i");
+  assert.equal(executionWorkflow("flux3_klein_t2i", true), "flux3_klein_edit");
+  assert.equal(executionWorkflow("flux3_klein_edit", false), "flux3_klein_t2i");
+  const edit = loadWorkflow("flux3_klein_edit");
+  assert.equal(edit.prompt["54"].class_type, "LoadImage");
+  assert.equal(edit.prompt["59"].inputs.unet_name, "flux3-image-klein-base-int8-convrot.safetensors");
+  const patched = patchWorkflow(edit.prompt, edit.manifest, { prompt: "deixe o vestido vermelho", seed: 4, imageName: "foto.png" });
+  assert.equal(patched["54"].inputs.image, "foto.png");
+  assert.equal(patched.prompt.inputs.value, "deixe o vestido vermelho");
+  applyFlux3Settings(patched, { steps: 20, cfg: 1, upsampler: true });
+  assert.equal(patched["7"].inputs.steps, 20);
+  assert.equal(patched["51"].inputs.switch, false);
   const wan = loadWorkflow("wan_animate_bf16");
   assert.equal(wan.prompt["672_578"].inputs.unet_name, "wan_animate_2_bf16.safetensors");
   assert.equal(wan.prompt["189"].class_type, "LoadImage");

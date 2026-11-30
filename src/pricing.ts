@@ -168,8 +168,9 @@ export function quoteAuto(kind: MediaKind, rates: Rates = defaultRates()): Quote
 }
 
 export function resolveChoice(id: string, rates: Rates = defaultRates()): ResolvedChoice | null {
-  if (id === "flux2_text_t2i") {
-    const base = resolveChoice("flux2_t2i", rates);
+  if (id === "flux2_text_t2i" || id === "flux3_klein_edit") {
+    const baseId = id === "flux2_text_t2i" ? "flux2_t2i" : "flux3_klein_t2i";
+    const base = resolveChoice(baseId, rates);
     const spec = findWorkflow(id);
     if (!base || !spec) return null;
     return { ...base, requested: id, workflow: id, spec };
