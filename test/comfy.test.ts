@@ -98,7 +98,11 @@ test("ltx pede uma imagem, flux 3 troca o grafo e wan bf16 pede imagem e video",
   assert.equal(ltx.prompt["320_316"].inputs.ckpt_name, "ltx-2.3-22b-dev-fp8.safetensors");
   assert.equal(ltx.prompt["320_280"].inputs.sampler_name, "euler");
   assert.equal(ltx.manifest.prompt[0].node, "320_319");
+  ltx.prompt["320_305"].inputs.batch_size = 25;
   applyLtxSettings(ltx.prompt, { seconds: 8, fps: 24, width: 720, height: 1280 });
+  assert.equal(ltx.prompt["320_305"].inputs.frames_number, 97);
+  assert.equal(ltx.prompt["320_305"].inputs.frame_rate, 25);
+  assert.equal(ltx.prompt["320_305"].inputs.batch_size, 1);
   assert.equal(ltx.prompt["320_301"].inputs.value, 8);
   assert.equal(ltx.prompt["320_300"].inputs.value, 24);
   assert.equal(ltx.prompt["320_312"].inputs.value, 720);

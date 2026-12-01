@@ -206,6 +206,14 @@ export function applyLtxSettings(
   fps.inputs.value = input.fps;
   width.inputs.value = input.width;
   height.inputs.value = input.height;
+  // O arquivo antigo gravava o fps (25) no lote do áudio. O vídeo segue com lote 1
+  // e o sampler recusa a junção. Quadros e frame rate do áudio ficam 97 e 25.
+  const audio = prompt["320_305"];
+  if (audio) {
+    audio.inputs.frames_number = 97;
+    audio.inputs.frame_rate = 25;
+    audio.inputs.batch_size = 1;
+  }
 }
 
 export function applyFlux3Settings(prompt: ComfyPrompt, input: { steps: number; cfg: number; upsampler: boolean }): void {
