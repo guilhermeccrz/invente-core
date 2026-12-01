@@ -244,7 +244,9 @@ export function applyFlux3Settings(prompt: ComfyPrompt, input: { steps: number; 
   if (!editSampler || !editChoice) throw new Error("workflow_invalido");
   editSampler.inputs.steps = input.steps;
   editSampler.inputs.cfg = input.cfg;
-  editChoice.inputs.switch = !input.upsampler;
+  // Alternar ligado manda o texto escrito para o codificador. Desligado, o
+  // expansor vê só a primeira imagem e apaga os <ref_image_N> das demais.
+  editChoice.inputs.switch = true;
 }
 
 export function applyFrameSize(prompt: ComfyPrompt, workflowId: string, width: number, height: number): void {

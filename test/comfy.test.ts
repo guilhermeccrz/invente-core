@@ -136,7 +136,9 @@ test("ltx pede uma imagem, flux 3 troca o grafo e wan bf16 pede imagem e video",
   assert.equal(patched["17"].inputs["images.image3"], undefined);
   applyFlux3Settings(patched, { steps: 20, cfg: 1, upsampler: true });
   assert.equal(patched["7"].inputs.steps, 20);
-  assert.equal(patched["51"].inputs.switch, false);
+  assert.equal(patched["51"].inputs.switch, true);
+  applyFlux3Settings(patched, { steps: 20, cfg: 1, upsampler: false });
+  assert.equal(patched["51"].inputs.switch, true);
   const wan = loadWorkflow("wan_animate_bf16");
   assert.equal(wan.prompt["672_578"].inputs.unet_name, "wan_animate_2_bf16.safetensors");
   assert.equal(wan.prompt["189"].class_type, "LoadImage");
