@@ -559,13 +559,14 @@ test("a home mostra as tres criacoes mais novas, imagem ou video", async () => {
   await deps.store.saveAsset({ ...base, id: "video", kind: "video", content_type: "video/mp4", created_at: "2026-11-20T00:00:00.000Z", object_name: "invente.ai/users/pessoa/videos/video.mp4" });
   await deps.store.saveAsset({ ...base, id: "ref", workflow: "referencia", created_at: "2026-11-21T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/ref.png" });
   await deps.store.saveAsset({ ...base, id: "lixo", created_at: "2026-11-22T00:00:00.000Z", deleted_at: "2026-11-22T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/lixo.png" });
-  await deps.store.saveAsset({ ...base, id: "arquivo", created_at: "2026-11-23T00:00:00.000Z", archived_at: "2026-11-23T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/arquivo.png", prompt: "arquivo" });
+  await deps.store.saveAsset({ ...base, id: "arquivo", created_at: "2026-11-23T00:00:00.000Z", archived_at: "2026-11-23T00:00:00.000Z", featured_at: "2026-11-25T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/arquivo.png", prompt: "arquivo" });
+  await deps.store.saveAsset({ ...base, id: "destaque", created_at: "2026-11-02T00:00:00.000Z", featured_at: "2026-11-24T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/destaque.png", prompt: "destaque" });
   const response = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(response.status, 200);
   const items = (response.body as { items: { id: string; kind: string; result_url: string }[] }).items;
-  assert.deepEqual(items.map((item) => item.id), ["video", "quatro", "tres"]);
-  assert.equal(items[0].kind, "video");
-  assert.equal(items[0].result_url, "/v1/community/video");
+  assert.deepEqual(items.map((item) => item.id), ["destaque", "video", "quatro"]);
+  assert.equal(items[0].result_url, "/v1/community/destaque");
+  assert.equal(items[1].kind, "video");
   const image = await handle({ method: "GET", path: "/v1/community/quatro", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(image.status, 200);
   const clip = await handle({ method: "GET", path: "/v1/community/video", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
@@ -731,6 +732,26 @@ test("arquivar tira a imagem da galeria ativa e da vitrine da comunidade", async
   assert.equal((restored.body as { archived: boolean }).archived, false);
   const communityRestored = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.deepEqual((communityRestored.body as { items: { id: string }[] }).items.map((item) => item.id), ["imgpublicaimgpub"]);
+  await deps.store.saveAsset({
+    id: "imgoutrairmagem1",
+    user_id: account.id,
+    content_type: "image/png",
+    job_id: "job",
+    kind: "image",
+    workflow: "zimage_t2i",
+    mode: "manual",
+    prompt: "outra",
+    created_at: "2026-11-16T00:00:01.000Z",
+    object_name: "invente.ai/users/ana/images/outra.png",
+  });
+  const featured = await handle({ ...post("/v1/gallery/imgpublicaimgpub", {}), method: "PATCH", body: { featured: true }, cookies }, deps);
+  assert.equal((featured.body as { featured: boolean }).featured, true);
+  const front = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.deepEqual((front.body as { items: { id: string }[] }).items.map((item) => item.id), ["imgpublicaimgpub", "imgoutrairmagem1"]);
+  const cleared = await handle({ ...post("/v1/gallery/imgpublicaimgpub", {}), method: "PATCH", body: { featured: false }, cookies }, deps);
+  assert.equal((cleared.body as { featured: boolean }).featured, false);
+  const back = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.deepEqual((back.body as { items: { id: string }[] }).items.map((item) => item.id), ["imgoutrairmagem1", "imgpublicaimgpub"]);
 });
 
 function task(jobId: string) {

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Firestore, type CollectionReference } from "@google-cloud/firestore";
-import type { Asset, Job, Pod, SessionDoc, Store, TokenDoc, TokenKind, User } from "../store.js";
+import { compareCommunity, isCommunityAsset, type Asset, type Job, type Pod, type SessionDoc, type Store, type TokenDoc, type TokenKind, type User } from "../store.js";
 
 export function firestoreStore(projectId: string): Store {
   const db = new Firestore({ projectId, databaseId: "(default)", ignoreUndefinedProperties: true });
@@ -69,11 +69,13 @@ export function firestoreStore(projectId: string): Store {
       return snap.docs.map((doc) => doc.data() as Asset);
     },
     async listRecentImages(limit) {
-      const snap = await assets.orderBy("created_at", "desc").limit(80).get();
-      return snap.docs
-        .map((doc) => doc.data() as Asset)
-        .filter((asset) => (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia")
-        .slice(0, limit);
+      const [recentSnap, featuredSnap] = await Promise.all([
+        assets.orderBy("created_at", "desc").limit(80).get(),
+        assets.orderBy("featured_at", "desc").limit(12).get(),
+      ]);
+      const byId = new Map<string, Asset>();
+      for (const doc of [...recentSnap.docs, ...featuredSnap.docs]) byId.set(doc.id, doc.data() as Asset);
+      return [...byId.values()].filter(isCommunityAsset).sort(compareCommunity).slice(0, limit);
     },
     async listExpiredAssets(beforeIso) {
       const snap = await assets.where("deleted_at", "<=", beforeIso).limit(200).get();

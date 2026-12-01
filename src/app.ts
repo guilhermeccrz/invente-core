@@ -722,6 +722,7 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
       created_at: asset.created_at,
       deleted_at: asset.deleted_at || null,
       archived: Boolean(asset.archived_at),
+      featured: Boolean(asset.featured_at),
       job_id: asset.job_id,
       result_url: resultUrl,
       media_path: `/v1/media/${asset.id}`,
@@ -777,10 +778,14 @@ async function patchGalleryItem(req: AppRequest, deps: Deps, id: string): Promis
   const asset = await deps.store.findAsset(id);
   if (!asset || asset.user_id !== user.id || asset.deleted_at) return json(404, { error: "nao_encontrado" });
   const body = req.body as Record<string, unknown> | undefined;
-  if (!body || (body.tags === undefined && body.folder === undefined && body.archived === undefined)) return json(400, { error: "dados_invalidos" });
+  if (!body || (body.tags === undefined && body.folder === undefined && body.archived === undefined && body.featured === undefined)) return json(400, { error: "dados_invalidos" });
   if (body.archived !== undefined) {
     if (typeof body.archived !== "boolean") return json(400, { error: "dados_invalidos" });
     asset.archived_at = body.archived ? deps.now().toISOString() : null;
+  }
+  if (body.featured !== undefined) {
+    if (typeof body.featured !== "boolean") return json(400, { error: "dados_invalidos" });
+    asset.featured_at = body.featured ? deps.now().toISOString() : null;
   }
   if (body.tags !== undefined) {
     const tags = cleanTags(body.tags);
@@ -793,7 +798,7 @@ async function patchGalleryItem(req: AppRequest, deps: Deps, id: string): Promis
     asset.folder = folder;
   }
   await deps.store.saveAsset(asset);
-  return json(200, { id: asset.id, tags: asset.tags || [], folder: asset.folder || null, archived: Boolean(asset.archived_at) });
+  return json(200, { id: asset.id, tags: asset.tags || [], folder: asset.folder || null, archived: Boolean(asset.archived_at), featured: Boolean(asset.featured_at) });
 }
 
 async function organizeGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {

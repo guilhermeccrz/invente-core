@@ -61,9 +61,22 @@ export type Asset = {
   mode: "auto" | "manual";
   deleted_at?: string | null;
   archived_at?: string | null;
+  featured_at?: string | null;
   tags?: string[];
   folder?: string | null;
 };
+
+export function isCommunityAsset(asset: Asset): boolean {
+  return (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia";
+}
+
+export function compareCommunity(a: Asset, b: Asset): number {
+  const aOn = Boolean(a.featured_at);
+  const bOn = Boolean(b.featured_at);
+  if (aOn !== bOn) return aOn ? -1 : 1;
+  if (a.featured_at && b.featured_at && a.featured_at !== b.featured_at) return a.featured_at < b.featured_at ? 1 : -1;
+  return a.created_at < b.created_at ? 1 : -1;
+}
 
 export type TokenReason = "geracao" | "estorno" | "credito_manual";
 
@@ -187,10 +200,7 @@ export function memoryStore(): Store {
       return assets.filter((asset) => asset.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 60);
     },
     async listRecentImages(limit) {
-      return assets
-        .filter((asset) => (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia")
-        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-        .slice(0, limit);
+      return assets.filter(isCommunityAsset).sort(compareCommunity).slice(0, limit);
     },
     async listExpiredAssets(beforeIso) {
       return assets.filter((asset) => asset.deleted_at && asset.deleted_at <= beforeIso);
