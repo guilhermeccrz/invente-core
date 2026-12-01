@@ -11,7 +11,7 @@ import { hashToken, newId, newToken, readSession, readUpload, signSession, signU
 import { docsHtml, openApiSpec } from "./openapi.js";
 import type { Asset, Job, JobStage, Pod, Store, User } from "./store.js";
 import { swaggerFile } from "./swagger.js";
-import { applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, allowedFlux3Cfg, allowedFlux3Steps, allowedFrame, allowedLtxFps, allowedLtxFrame, allowedLtxSeconds, allowedMinimaxAspect, allowedMinimaxSeconds, IMAGE_FRAMES, patchWorkflow } from "./workflow.js";
+import { applyFlux3References, applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, allowedFlux3Cfg, allowedFlux3Steps, allowedFrame, allowedLtxFps, allowedLtxFrame, allowedLtxSeconds, allowedMinimaxAspect, allowedMinimaxSeconds, FLUX3_REFERENCE_LIMIT, IMAGE_FRAMES, patchWorkflow } from "./workflow.js";
 
 const ALLOWED_ORIGINS = new Set(["https://invente.ai", "https://www.invente.ai", "http://localhost:3000"]);
 const MAX_ITEMS = 4;
@@ -350,6 +350,7 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
         duration_seconds: item.duration_seconds,
         aspect_ratio: item.aspect_ratio,
         last_image_asset_id: item.last_image_asset_id,
+        reference_asset_ids: item.reference_asset_ids,
         fps: item.fps,
         steps: item.steps,
         cfg: item.cfg,
@@ -519,6 +520,11 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
   if (job.last_image_asset_id && spec.last_frame) {
     lastImageName = await uploadAsset(deps, pod, token, job.user_id, job.last_image_asset_id);
   }
+  const referenceNames: string[] = [];
+  if (imageName) referenceNames.push(imageName);
+  for (const assetId of job.reference_asset_ids || []) {
+    referenceNames.push(await uploadAsset(deps, pod, token, job.user_id, assetId));
+  }
   const prompt = patchWorkflow(loaded.prompt, loaded.manifest, {
     prompt: job.prompt,
     seed: job.seed,
@@ -543,6 +549,7 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
       height: job.height || 720,
     });
   }
+  if (graph === "flux3_klein_edit" && referenceNames.length > 1) applyFlux3References(prompt, referenceNames);
   if ((graph === "flux3_klein_t2i" || graph === "flux3_klein_edit") && (job.steps || job.cfg || job.upsampler != null)) {
     applyFlux3Settings(prompt, {
       steps: job.steps || 50,
@@ -627,6 +634,10 @@ async function validateAssets(deps: Deps, userId: string, item: Item): Promise<s
   }
   if (item.last_image_asset_id) {
     const asset = await deps.store.findAsset(item.last_image_asset_id);
+    if (!asset || asset.user_id !== userId || asset.kind !== "image" || asset.deleted_at) return "asset_ausente";
+  }
+  for (const assetId of item.reference_asset_ids || []) {
+    const asset = await deps.store.findAsset(assetId);
     if (!asset || asset.user_id !== userId || asset.kind !== "image" || asset.deleted_at) return "asset_ausente";
   }
   return null;
@@ -859,6 +870,8 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
     if (options === "invalid") return { error: "dados_invalidos", status: 400 };
     const lastImage = readNullable(entry, "last_image_asset_id");
     if (lastImage && !spec.last_frame) return { error: "dados_invalidos", status: 400 };
+    const references = readReferenceIds(entry, choice.workflow);
+    if (references === "invalid" || (references.length > 0 && !image) || (image && references.includes(image))) return { error: "dados_invalidos", status: 400 };
     const seed = readSeed(entry);
     for (let index = 0; index < count; index += 1) {
       items.push({
@@ -876,6 +889,7 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
         duration_seconds: options.seconds,
         aspect_ratio: options.aspect,
         last_image_asset_id: lastImage,
+        reference_asset_ids: references.length ? references : null,
         fps: options.fps,
         steps: options.steps,
         cfg: options.cfg,
@@ -1051,6 +1065,7 @@ type Item = {
   duration_seconds: number | null;
   aspect_ratio: string | null;
   last_image_asset_id: string | null;
+  reference_asset_ids: string[] | null;
   fps: number | null;
   steps: number | null;
   cfg: number | null;
@@ -1123,6 +1138,19 @@ function readVideoOptions(body: unknown, workflow: string): { seconds: number | 
   }
   if (sentSeconds || sentAspect || sentFps || sentSteps || sentCfg || sentUpsampler) return "invalid";
   return empty;
+}
+
+function readReferenceIds(body: unknown, workflow: string): string[] | "invalid" {
+  if (!body || typeof body !== "object" || !("reference_asset_ids" in body)) return [];
+  const value = (body as Record<string, unknown>).reference_asset_ids;
+  if (value == null) return [];
+  if (!Array.isArray(value)) return "invalid";
+  if (value.length === 0) return [];
+  const flux = workflow === "flux3_klein_t2i" || workflow === "flux3_klein_edit";
+  if (!flux || value.length > FLUX3_REFERENCE_LIMIT - 1) return "invalid";
+  const ids = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80);
+  if (ids.length !== value.length || new Set(ids).size !== ids.length) return "invalid";
+  return ids;
 }
 
 function readSeed(body: unknown): number | null {

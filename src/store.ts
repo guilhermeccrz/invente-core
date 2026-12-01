@@ -35,6 +35,7 @@ export type Job = {
   duration_seconds?: number | null;
   aspect_ratio?: string | null;
   last_image_asset_id?: string | null;
+  reference_asset_ids?: string[] | null;
   fps?: number | null;
   steps?: number | null;
   cfg?: number | null;

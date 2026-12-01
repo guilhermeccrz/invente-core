@@ -216,6 +216,20 @@ export function applyLtxSettings(
   }
 }
 
+export const FLUX3_REFERENCE_LIMIT = 4;
+
+/** A primeira imagem já está no LoadImage do grafo. As seguintes entram como <ref_image_1> em diante. */
+export function applyFlux3References(prompt: ComfyPrompt, names: string[]): void {
+  const model = prompt["17"];
+  if (!model) throw new Error("workflow_invalido");
+  names.slice(1, FLUX3_REFERENCE_LIMIT).forEach((name, index) => {
+    const slot = index + 1;
+    const node = `ref_${slot}`;
+    prompt[node] = { class_type: "LoadImage", inputs: { image: name } };
+    model.inputs[`images.image${slot}`] = [node, 0];
+  });
+}
+
 export function applyFlux3Settings(prompt: ComfyPrompt, input: { steps: number; cfg: number; upsampler: boolean }): void {
   const textSampler = prompt["18_7"];
   const textChoice = prompt["18_16"];

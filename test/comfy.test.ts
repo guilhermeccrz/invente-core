@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { executeComfy } from "../src/comfy.js";
 import { generatingProgress } from "../src/progress.js";
-import { applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, patchWorkflow, type WorkflowManifest } from "../src/workflow.js";
+import { applyFlux3References, applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, patchWorkflow, type WorkflowManifest } from "../src/workflow.js";
 import { executionWorkflow, loadWorkflow } from "../src/catalog.js";
 
 test("progresso sobe com o tempo e para em 90", () => {
@@ -127,6 +127,13 @@ test("ltx pede uma imagem, flux 3 troca o grafo e wan bf16 pede imagem e video",
   const patched = patchWorkflow(edit.prompt, edit.manifest, { prompt: "deixe o vestido vermelho", seed: 4, imageName: "foto.png" });
   assert.equal(patched["54"].inputs.image, "foto.png");
   assert.equal(patched.prompt.inputs.value, "deixe o vestido vermelho");
+  applyFlux3References(patched, ["foto.png", "segunda.png", "terceira.png"]);
+  assert.equal(patched["54"].inputs.image, "foto.png");
+  assert.equal(patched.ref_1.inputs.image, "segunda.png");
+  assert.equal(patched.ref_2.inputs.image, "terceira.png");
+  assert.deepEqual(patched["17"].inputs["images.image1"], ["ref_1", 0]);
+  assert.deepEqual(patched["17"].inputs["images.image2"], ["ref_2", 0]);
+  assert.equal(patched["17"].inputs["images.image3"], undefined);
   applyFlux3Settings(patched, { steps: 20, cfg: 1, upsampler: true });
   assert.equal(patched["7"].inputs.steps, 20);
   assert.equal(patched["51"].inputs.switch, false);
