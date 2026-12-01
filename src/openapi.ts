@@ -162,7 +162,10 @@ export function openApiSpec(publicApiUrl: string) {
           tags: ["jobs"],
           summary: "Galeria da conta. A URL assinada vale 15 minutos.",
           security: [{ cookie: [] }],
-          parameters: [{ name: "kind", in: "query", schema: { type: "string", enum: ["image", "video"] } }],
+          parameters: [
+            { name: "kind", in: "query", schema: { type: "string", enum: ["image", "video"] } },
+            { name: "archived", in: "query", schema: { type: "string", enum: ["1"] }, description: "Lista só o que foi arquivado. Fora da vitrine da comunidade." },
+          ],
           responses: { "200": { description: "Itens da galeria" }, "401": { description: "Sem sessão" } },
         },
       },

@@ -69,10 +69,10 @@ export function firestoreStore(projectId: string): Store {
       return snap.docs.map((doc) => doc.data() as Asset);
     },
     async listRecentImages(limit) {
-      const snap = await assets.orderBy("created_at", "desc").limit(40).get();
+      const snap = await assets.orderBy("created_at", "desc").limit(80).get();
       return snap.docs
         .map((doc) => doc.data() as Asset)
-        .filter((asset) => asset.kind === "image" && !asset.deleted_at && asset.workflow !== "referencia")
+        .filter((asset) => (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia")
         .slice(0, limit);
     },
     async listExpiredAssets(beforeIso) {

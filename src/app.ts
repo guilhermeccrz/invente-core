@@ -690,6 +690,7 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (!user) return json(401, { error: "sem_sessao" });
   const kind = req.query.get("kind");
   const trash = req.query.get("trash") === "1";
+  const archived = req.query.get("archived") === "1";
   const now = deps.now().getTime();
   const assets = await deps.store.listAssets(user.id);
   for (const asset of assets) {
@@ -700,7 +701,9 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const visible = assets.filter((asset) => {
     if (asset.deleted_at && Date.parse(asset.deleted_at) + TRASH_MS <= now) return false;
     if (trash) return Boolean(asset.deleted_at);
-    return !asset.deleted_at;
+    if (asset.deleted_at) return false;
+    if (archived) return Boolean(asset.archived_at);
+    return !asset.archived_at;
   }).filter((asset) => !kind || asset.kind === kind);
   const items = [];
   for (const asset of visible) {
@@ -718,6 +721,7 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
       prompt: asset.prompt,
       created_at: asset.created_at,
       deleted_at: asset.deleted_at || null,
+      archived: Boolean(asset.archived_at),
       job_id: asset.job_id,
       result_url: resultUrl,
       media_path: `/v1/media/${asset.id}`,
@@ -773,7 +777,11 @@ async function patchGalleryItem(req: AppRequest, deps: Deps, id: string): Promis
   const asset = await deps.store.findAsset(id);
   if (!asset || asset.user_id !== user.id || asset.deleted_at) return json(404, { error: "nao_encontrado" });
   const body = req.body as Record<string, unknown> | undefined;
-  if (!body || (body.tags === undefined && body.folder === undefined)) return json(400, { error: "dados_invalidos" });
+  if (!body || (body.tags === undefined && body.folder === undefined && body.archived === undefined)) return json(400, { error: "dados_invalidos" });
+  if (body.archived !== undefined) {
+    if (typeof body.archived !== "boolean") return json(400, { error: "dados_invalidos" });
+    asset.archived_at = body.archived ? deps.now().toISOString() : null;
+  }
   if (body.tags !== undefined) {
     const tags = cleanTags(body.tags);
     if (tags === "invalid") return json(400, { error: "dados_invalidos" });
@@ -785,7 +793,7 @@ async function patchGalleryItem(req: AppRequest, deps: Deps, id: string): Promis
     asset.folder = folder;
   }
   await deps.store.saveAsset(asset);
-  return json(200, { id: asset.id, tags: asset.tags || [], folder: asset.folder || null });
+  return json(200, { id: asset.id, tags: asset.tags || [], folder: asset.folder || null, archived: Boolean(asset.archived_at) });
 }
 
 async function organizeGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {

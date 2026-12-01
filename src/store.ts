@@ -60,6 +60,7 @@ export type Asset = {
   prompt: string;
   mode: "auto" | "manual";
   deleted_at?: string | null;
+  archived_at?: string | null;
   tags?: string[];
   folder?: string | null;
 };
@@ -187,7 +188,7 @@ export function memoryStore(): Store {
     },
     async listRecentImages(limit) {
       return assets
-        .filter((asset) => asset.kind === "image" && !asset.deleted_at && asset.workflow !== "referencia")
+        .filter((asset) => (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia")
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
         .slice(0, limit);
     },

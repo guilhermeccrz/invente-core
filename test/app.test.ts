@@ -540,7 +540,7 @@ test("flux sem foto entra na mesma maquina e nao vira outro modelo na lista", as
   assert.equal(prompted.some((node) => node.class_type === "UNETLoader"), true);
 });
 
-test("a home mostra as tres imagens mais novas de qualquer conta", async () => {
+test("a home mostra as tres criacoes mais novas, imagem ou video", async () => {
   const deps = makeDeps();
   const base = {
     user_id: "pessoa",
@@ -556,18 +556,25 @@ test("a home mostra as tres imagens mais novas de qualquer conta", async () => {
   await deps.store.saveAsset({ ...base, id: "dois", user_id: "outra", created_at: "2026-11-17T00:00:00.000Z", object_name: "invente.ai/users/outra/images/dois.png", prompt: "dois" });
   await deps.store.saveAsset({ ...base, id: "tres", created_at: "2026-11-18T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/tres.png", prompt: "tres" });
   await deps.store.saveAsset({ ...base, id: "quatro", created_at: "2026-11-19T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/quatro.png", prompt: "quatro" });
-  await deps.store.saveAsset({ ...base, id: "video", kind: "video", created_at: "2026-11-20T00:00:00.000Z", object_name: "invente.ai/users/pessoa/videos/video.mp4" });
+  await deps.store.saveAsset({ ...base, id: "video", kind: "video", content_type: "video/mp4", created_at: "2026-11-20T00:00:00.000Z", object_name: "invente.ai/users/pessoa/videos/video.mp4" });
   await deps.store.saveAsset({ ...base, id: "ref", workflow: "referencia", created_at: "2026-11-21T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/ref.png" });
   await deps.store.saveAsset({ ...base, id: "lixo", created_at: "2026-11-22T00:00:00.000Z", deleted_at: "2026-11-22T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/lixo.png" });
+  await deps.store.saveAsset({ ...base, id: "arquivo", created_at: "2026-11-23T00:00:00.000Z", archived_at: "2026-11-23T00:00:00.000Z", object_name: "invente.ai/users/pessoa/images/arquivo.png", prompt: "arquivo" });
   const response = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(response.status, 200);
-  const items = (response.body as { items: { id: string; result_url: string }[] }).items;
-  assert.deepEqual(items.map((item) => item.id), ["quatro", "tres", "dois"]);
-  assert.equal(items[0].result_url, "/v1/community/quatro");
+  const items = (response.body as { items: { id: string; kind: string; result_url: string }[] }).items;
+  assert.deepEqual(items.map((item) => item.id), ["video", "quatro", "tres"]);
+  assert.equal(items[0].kind, "video");
+  assert.equal(items[0].result_url, "/v1/community/video");
   const image = await handle({ method: "GET", path: "/v1/community/quatro", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(image.status, 200);
+  const clip = await handle({ method: "GET", path: "/v1/community/video", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(clip.status, 200);
+  assert.equal(clip.headers["content-type"], "video/mp4");
   const hidden = await handle({ method: "GET", path: "/v1/community/velha", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(hidden.status, 404);
+  const archived = await handle({ method: "GET", path: "/v1/community/arquivo", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(archived.status, 404);
 });
 
 test("o worker usa o pod saudavel e espera quando todos estao fora", async () => {
@@ -682,6 +689,48 @@ test("a galeria guarda tag e move varias imagens de pasta", async () => {
   assert.deepEqual(first?.tags, ["barco", "amanhecer"]);
   assert.equal(first?.folder, "Campanha");
   assert.match(first?.prompt || "", /barco vermelho/);
+});
+
+test("arquivar tira a imagem da galeria ativa e da vitrine da comunidade", async () => {
+  const deps = makeDeps();
+  await handle(post("/v1/auth/register", { email: "ana@invente.ai", password: "senha-forte" }), deps);
+  const token = deps.sent[0].text.match(/token=([^&\s]+)/)?.[1] || "";
+  await handle(post("/v1/auth/verify", { token }), deps);
+  const logged = await handle(post("/v1/auth/login", { email: "ana@invente.ai", password: "senha-forte" }), deps);
+  const cookies = { invente_session: cookieOf(logged.headers["set-cookie"]) };
+  const account = await deps.store.findUserByEmail("ana@invente.ai");
+  if (!account) throw new Error("conta ausente");
+  await deps.store.saveAsset({
+    id: "imgpublicaimgpub",
+    user_id: account.id,
+    content_type: "image/png",
+    job_id: "job",
+    kind: "image",
+    workflow: "zimage_t2i",
+    mode: "manual",
+    prompt: "um farol",
+    created_at: now.toISOString(),
+    object_name: "invente.ai/users/ana/images/farol.png",
+  });
+  const communityBefore = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.deepEqual((communityBefore.body as { items: { id: string }[] }).items.map((item) => item.id), ["imgpublicaimgpub"]);
+  const archived = await handle({ ...post("/v1/gallery/imgpublicaimgpub", {}), method: "PATCH", body: { archived: true }, cookies }, deps);
+  assert.equal(archived.status, 200);
+  assert.equal((archived.body as { archived: boolean }).archived, true);
+  const active = await handle({ method: "GET", path: "/v1/gallery", query: new URLSearchParams(), headers: {}, body: undefined, cookies }, deps);
+  assert.equal((active.body as { items: unknown[] }).items.length, 0);
+  const file = await handle({ method: "GET", path: "/v1/gallery", query: new URLSearchParams("archived=1"), headers: {}, body: undefined, cookies }, deps);
+  const filed = (file.body as { items: { id: string; archived: boolean }[] }).items;
+  assert.deepEqual(filed.map((item) => item.id), ["imgpublicaimgpub"]);
+  assert.equal(filed[0].archived, true);
+  const communityAfter = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.deepEqual((communityAfter.body as { items: unknown[] }).items, []);
+  const hidden = await handle({ method: "GET", path: "/v1/community/imgpublicaimgpub", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(hidden.status, 404);
+  const restored = await handle({ ...post("/v1/gallery/imgpublicaimgpub", {}), method: "PATCH", body: { archived: false }, cookies }, deps);
+  assert.equal((restored.body as { archived: boolean }).archived, false);
+  const communityRestored = await handle({ method: "GET", path: "/v1/community", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.deepEqual((communityRestored.body as { items: { id: string }[] }).items.map((item) => item.id), ["imgpublicaimgpub"]);
 });
 
 function task(jobId: string) {
