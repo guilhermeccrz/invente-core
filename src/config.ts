@@ -27,6 +27,7 @@ export type Config = {
   podUsdPerHour: number;
   tokenUsd: number;
   tokenMargin: number;
+  openAiKey: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -57,6 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     podUsdPerHour: rates.podUsdPerHour,
     tokenUsd: rates.tokenUsd,
     tokenMargin: rates.margin,
+    openAiKey: env.OPEN_AI_KEY || "",
   };
 }
 

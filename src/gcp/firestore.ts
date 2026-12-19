@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Firestore, type CollectionReference } from "@google-cloud/firestore";
-import { compareCommunity, isCommunityAsset, type Asset, type Job, type Pod, type SessionDoc, type Store, type TokenDoc, type TokenKind, type User } from "../store.js";
+import { compareCommunity, isCommunityAsset, type Asset, type Character, type Job, type Pod, type Project, type SessionDoc, type Shot, type Store, type TokenDoc, type TokenKind, type User } from "../store.js";
 
 export function firestoreStore(projectId: string): Store {
   const db = new Firestore({ projectId, databaseId: "(default)", ignoreUndefinedProperties: true });
@@ -10,6 +10,9 @@ export function firestoreStore(projectId: string): Store {
   const assets = db.collection("assets");
   const pods = db.collection("pods");
   const ledger = db.collection("token_ledger");
+  const characters = db.collection("characters");
+  const projects = db.collection("projects");
+  const shots = db.collection("shots");
   const tokenCollection = (kind: TokenKind) => db.collection(kind);
   return {
     async findUserByEmail(email) {
@@ -65,7 +68,7 @@ export function firestoreStore(projectId: string): Store {
       return readDoc<Asset>(assets, id);
     },
     async listAssets(userId) {
-      const snap = await assets.where("user_id", "==", userId).orderBy("created_at", "desc").limit(60).get();
+      const snap = await assets.where("user_id", "==", userId).orderBy("created_at", "desc").limit(120).get();
       return snap.docs.map((doc) => doc.data() as Asset);
     },
     async listRecentImages(limit) {
@@ -127,6 +130,42 @@ export function firestoreStore(projectId: string): Store {
         tx.set(ref, { ...job, status: "running", stage: "preparing", progress: 15, pod_id: podId });
         return "claimed" as const;
       });
+    },
+    async saveCharacter(character) {
+      await characters.doc(character.id).set(character);
+    },
+    async findCharacter(id) {
+      return readDoc<Character>(characters, id);
+    },
+    async listCharacters(userId) {
+      const snap = await characters.where("user_id", "==", userId).get();
+      return snap.docs.map((doc) => doc.data() as Character).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    },
+    async deleteCharacter(id) {
+      await characters.doc(id).delete();
+    },
+    async saveProject(project) {
+      await projects.doc(project.id).set(project);
+    },
+    async findProject(id) {
+      return readDoc<Project>(projects, id);
+    },
+    async listProjects(userId) {
+      const snap = await projects.where("user_id", "==", userId).get();
+      return snap.docs.map((doc) => doc.data() as Project).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+    },
+    async saveShot(shot) {
+      await shots.doc(shot.id).set(shot);
+    },
+    async findShot(id) {
+      return readDoc<Shot>(shots, id);
+    },
+    async listShots(projectId) {
+      const snap = await shots.where("project_id", "==", projectId).get();
+      return snap.docs.map((doc) => doc.data() as Shot).sort((a, b) => a.order_index - b.order_index);
+    },
+    async deleteShot(id) {
+      await shots.doc(id).delete();
     },
   };
 }

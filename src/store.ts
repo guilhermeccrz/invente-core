@@ -47,6 +47,8 @@ export type Job = {
   mode: "auto" | "manual";
   token_cost: number;
   tokens_state: "held" | "spent" | "refunded";
+  project_id?: string | null;
+  shot_id?: string | null;
 };
 
 export type Asset = {
@@ -65,10 +67,58 @@ export type Asset = {
   featured_at?: string | null;
   tags?: string[];
   folder?: string | null;
+  last_frame_asset_id?: string | null;
+  parent_asset_id?: string | null;
+  project_id?: string | null;
+  shot_id?: string | null;
+};
+
+export type Character = {
+  id: string;
+  user_id: string;
+  name: string;
+  visual_description: string;
+  hero_asset_id: string | null;
+  ref_asset_ids: string[];
+  status: "draft" | "ready";
+  created_at: string;
+};
+
+export type Project = {
+  id: string;
+  user_id: string;
+  title: string;
+  premise: string;
+  style_preset: string;
+  aspect_ratio: string;
+  character_ids: string[];
+  video_workflow: string;
+  motion_asset_id: string | null;
+  final_asset_id: string | null;
+  status: "draft" | "planned" | "rendering" | "done";
+  created_at: string;
+  updated_at: string;
+};
+
+export type Shot = {
+  id: string;
+  project_id: string;
+  user_id: string;
+  order_index: number;
+  prompt: string;
+  camera_move: string;
+  duration_sec: number;
+  character_tags: string[];
+  first_frame_asset_id: string | null;
+  last_frame_asset_id: string | null;
+  video_asset_id: string | null;
+  keyframe_job_id: string | null;
+  video_job_id: string | null;
+  status: "planned" | "keyframe_ready" | "rendering" | "done" | "failed";
 };
 
 export function isCommunityAsset(asset: Asset): boolean {
-  return (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia";
+  return (asset.kind === "image" || asset.kind === "video") && !asset.deleted_at && !asset.archived_at && asset.workflow !== "referencia" && asset.workflow !== "ultimo_quadro";
 }
 
 export function compareCommunity(a: Asset, b: Asset): number {
@@ -130,6 +180,17 @@ export type Store = {
   savePod(pod: Pod): Promise<void>;
   listPods(): Promise<Pod[]>;
   claimJob(jobId: string, podId: string, maxConcurrent: number): Promise<Claim>;
+  saveCharacter(character: Character): Promise<void>;
+  findCharacter(id: string): Promise<Character | null>;
+  listCharacters(userId: string): Promise<Character[]>;
+  deleteCharacter(id: string): Promise<void>;
+  saveProject(project: Project): Promise<void>;
+  findProject(id: string): Promise<Project | null>;
+  listProjects(userId: string): Promise<Project[]>;
+  saveShot(shot: Shot): Promise<void>;
+  findShot(id: string): Promise<Shot | null>;
+  listShots(projectId: string): Promise<Shot[]>;
+  deleteShot(id: string): Promise<void>;
 };
 
 export function memoryStore(): Store {
@@ -139,6 +200,9 @@ export function memoryStore(): Store {
   const jobs: Job[] = [];
   const assets: Asset[] = [];
   const pods: Pod[] = [];
+  const characters: Character[] = [];
+  const projects: Project[] = [];
+  const shots: Shot[] = [];
   return {
     async findUserByEmail(email) {
       return users.find((user) => user.email === email) ?? null;
@@ -198,7 +262,7 @@ export function memoryStore(): Store {
       return assets.find((asset) => asset.id === id) ?? null;
     },
     async listAssets(userId) {
-      return assets.filter((asset) => asset.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 60);
+      return assets.filter((asset) => asset.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 120);
     },
     async listRecentImages(limit) {
       return assets.filter(isCommunityAsset).sort(compareCommunity).slice(0, limit);
@@ -237,6 +301,47 @@ export function memoryStore(): Store {
       job.progress = 15;
       job.pod_id = podId;
       return "claimed";
+    },
+    async saveCharacter(character) {
+      const index = characters.findIndex((item) => item.id === character.id);
+      if (index >= 0) characters[index] = character;
+      else characters.push(character);
+    },
+    async findCharacter(id) {
+      return characters.find((item) => item.id === id) ?? null;
+    },
+    async listCharacters(userId) {
+      return characters.filter((item) => item.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    },
+    async deleteCharacter(id) {
+      const index = characters.findIndex((item) => item.id === id);
+      if (index >= 0) characters.splice(index, 1);
+    },
+    async saveProject(project) {
+      const index = projects.findIndex((item) => item.id === project.id);
+      if (index >= 0) projects[index] = project;
+      else projects.push(project);
+    },
+    async findProject(id) {
+      return projects.find((item) => item.id === id) ?? null;
+    },
+    async listProjects(userId) {
+      return projects.filter((item) => item.user_id === userId).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+    },
+    async saveShot(shot) {
+      const index = shots.findIndex((item) => item.id === shot.id);
+      if (index >= 0) shots[index] = shot;
+      else shots.push(shot);
+    },
+    async findShot(id) {
+      return shots.find((item) => item.id === id) ?? null;
+    },
+    async listShots(projectId) {
+      return shots.filter((item) => item.project_id === projectId).sort((a, b) => a.order_index - b.order_index);
+    },
+    async deleteShot(id) {
+      const index = shots.findIndex((item) => item.id === id);
+      if (index >= 0) shots.splice(index, 1);
     },
   };
 }

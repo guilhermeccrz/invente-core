@@ -8,13 +8,19 @@ import { readSecret } from "./secrets.js";
 import { listen } from "./server.js";
 import { memoryStore } from "./store.js";
 import type { Deps } from "./app.js";
+import { extractLastFrame, stitchClips } from "./ffmpeg.js";
+import { CATALOG } from "./catalog.js";
 
 const config = loadConfig();
 
 const deps: Deps = {
   config,
   store: memoryStore(),
-  mailer: config.resendApiKey ? resendMailer(config.resendApiKey, config.emailFrom) : disabledMailer(),
+  mailer: config.resendApiKey === "local"
+    ? { async send(mail) { console.log(mail.text); } }
+    : config.resendApiKey
+      ? resendMailer(config.resendApiKey, config.emailFrom)
+      : disabledMailer(),
   now: () => new Date(),
   enqueue: async () => "skipped",
   runPod: (input) => executeComfy(input),
@@ -33,6 +39,8 @@ const deps: Deps = {
     throw new Error("storage_nao_configurado");
   },
   exchangeGoogleCode: (code) => exchangeGoogleCode(config, code),
+  extractLastFrame,
+  stitchClips,
 };
 
 if (config.dataBackend === "firestore") {
@@ -44,6 +52,20 @@ if (config.dataBackend === "firestore") {
   deps.loadMedia = mediaLoader(config);
   deps.signMedia = mediaSigner(config);
   deps.deleteMedia = mediaDeleter(config);
+}
+
+if (config.dataBackend !== "firestore") {
+  await deps.store.savePod({
+    id: "local-1",
+    name: "local",
+    enabled: true,
+    base_url: "http://127.0.0.1:9",
+    token_secret: "local",
+    max_concurrent: 1,
+    workflows: CATALOG.map((item) => item.id),
+    image_timeout_seconds: 30,
+    video_timeout_seconds: 30,
+  });
 }
 
 await listen(deps, config.port);

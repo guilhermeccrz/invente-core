@@ -10,14 +10,16 @@ import { POLL_AFTER_MS, generatingProgress } from "./progress.js";
 import { hashToken, newId, newToken, readSession, readUpload, signSession, signUpload } from "./session.js";
 import { docsHtml, openApiSpec } from "./openapi.js";
 import type { Asset, Job, JobStage, Pod, Store, User } from "./store.js";
+import { applyCharacterMentions, finishShotJob, routeStudio } from "./studio.js";
+import type { PlannedShot } from "./planner.js";
 import { swaggerFile } from "./swagger.js";
 import { applyFlux3References, applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, allowedFlux3Cfg, allowedFlux3Steps, allowedFrame, allowedLtxFps, allowedLtxFrame, allowedLtxSeconds, allowedMinimaxAspect, allowedMinimaxSeconds, FLUX3_REFERENCE_LIMIT, IMAGE_FRAMES, patchWorkflow } from "./workflow.js";
 
 const ALLOWED_ORIGINS = new Set(["https://invente.ai", "https://www.invente.ai", "http://localhost:3000"]);
-const MAX_ITEMS = 4;
-const MAX_ACTIVE = 4;
+const MAX_ITEMS = 6;
+const MAX_ACTIVE = 8;
 const IMAGE_HOUR = 30;
-const VIDEO_HOUR = 5;
+const VIDEO_HOUR = 24;
 const TRASH_MS = 2 * 24 * 60 * 60 * 1000;
 const STAGE_LABEL: Record<JobStage, string> = {
   queued: "Na fila",
@@ -60,6 +62,9 @@ export type Deps = {
   deleteMedia: (name: string) => Promise<void>;
   saveMedia: (name: string, bytes: Buffer, contentType: string) => Promise<void>;
   exchangeGoogleCode: (code: string) => Promise<{ sub: string; email: string }>;
+  planShots?: (input: { premise: string; style: string; aspect: string; characters: { name: string; visual_description: string }[] }) => Promise<PlannedShot[]>;
+  extractLastFrame?: (video: Buffer) => Promise<Buffer>;
+  stitchClips?: (clips: Buffer[]) => Promise<Buffer>;
 };
 
 export async function handle(req: AppRequest, deps: Deps): Promise<AppResponse> {
@@ -91,7 +96,7 @@ async function route(req: AppRequest, deps: Deps): Promise<AppResponse> {
     return { status: 200, headers: { "content-type": file.type }, raw: file.body };
   }
   if (method === "POST" && path === "/v1/auth/register") return register(req, deps);
-  if (method === "POST" && path === "/v1/auth/verify") return verifyEmail(req, deps);
+  if ((method === "POST" || method === "GET") && path === "/v1/auth/verify") return verifyEmail(req, deps);
   if (method === "POST" && path === "/v1/auth/login") return login(req, deps);
   if (method === "POST" && path === "/v1/auth/logout") return logout(req, deps);
   if (method === "POST" && path === "/v1/auth/forgot") return forgot(req, deps);
@@ -116,6 +121,8 @@ async function route(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (method === "GET" && path.startsWith("/v1/jobs/")) return getJob(req, deps, path.slice("/v1/jobs/".length));
   if (method === "POST" && path === "/v1/tasks/jobs") return runTask(req, deps);
   if (method === "POST" && path === "/v1/tasks/trash") return runTrash(req, deps);
+  const studio = await routeStudio(req, deps);
+  if (studio) return studio;
   return json(404, { error: "nao_encontrado" });
 }
 
@@ -300,6 +307,13 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (!user) return json(401, { error: "sem_sessao" });
   const parsed = parseItems(req.body, req.path === "/v1/jobs", ratesOf(deps.config));
   if ("error" in parsed) return json(parsed.status, { error: parsed.error });
+  for (const item of parsed.items) {
+    const mentioned = await applyCharacterMentions(deps.store, user.id, item.prompt, item.image_asset_id, item.reference_asset_ids || []);
+    if ("error" in mentioned) return json(400, { error: mentioned.error });
+    item.prompt = mentioned.prompt;
+    item.image_asset_id = mentioned.image_asset_id;
+    item.reference_asset_ids = mentioned.reference_asset_ids.length ? mentioned.reference_asset_ids : null;
+  }
   const pods = (await deps.store.listPods()).filter((pod) => pod.enabled);
   for (const item of parsed.items) {
     if (!pods.some((pod) => podRuns(pod.workflows, item.workflow))) return json(409, { error: "workflow_indisponivel" });
@@ -362,6 +376,8 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
         mode: item.mode,
         token_cost: item.tokens,
         tokens_state: "held",
+        project_id: item.project_id,
+        shot_id: item.shot_id,
       };
       await deps.store.saveJob(job);
       const delivery = await deps.enqueue(job.id);
@@ -441,6 +457,7 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const jobId = readString(req.body, "jobId");
   const job = jobId ? await deps.store.findJob(jobId) : null;
   if (!job || job.status === "done" || job.status === "error" || job.status === "running") return json(200, { ok: true, ignored: true });
+  if (job.workflow === "montagem") return runMontage(job, deps);
   const pod = await claimReadyPod(job, deps);
   if (pod === "none") return failJob(job, deps, "pod_not_configured", true);
   if (pod === "down" || pod === "busy") {
@@ -476,6 +493,33 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
       mode: job.mode,
     };
     await deps.store.saveAsset(asset);
+    let lastFrameId: string | null = null;
+    if (job.kind === "video" && deps.extractLastFrame) {
+      try {
+        const frame = await deps.extractLastFrame(result.bytes);
+        lastFrameId = newId();
+        const frameName = objectName(deps.config.mediaPrefix, job.user_id, "image", lastFrameId, "png");
+        await deps.saveMedia(frameName, frame, "image/png");
+        await deps.store.saveAsset({
+          id: lastFrameId,
+          user_id: job.user_id,
+          created_at: deps.now().toISOString(),
+          object_name: frameName,
+          content_type: "image/png",
+          job_id: job.id,
+          kind: "image",
+          workflow: "ultimo_quadro",
+          prompt: job.prompt,
+          mode: job.mode,
+          parent_asset_id: assetId,
+        });
+        asset.last_frame_asset_id = lastFrameId;
+        await deps.store.saveAsset(asset);
+      } catch {
+        lastFrameId = null;
+      }
+    }
+    await finishShotJob(deps, job.id, assetId, job.kind, lastFrameId);
     job.status = "done";
     job.stage = "done";
     job.progress = 100;
@@ -498,6 +542,53 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
     const retry = Number(req.headers["x-cloudtasks-taskretrycount"] || "0");
     const giveUp = terminal(reason) || retry >= 2;
     return failJob(job, deps, reason, giveUp, user);
+  }
+}
+
+async function runMontage(job: Job, deps: Deps): Promise<AppResponse> {
+  if (!job.project_id || !deps.stitchClips) return failJob(job, deps, "ffmpeg_ausente", true);
+  const shots = await deps.store.listShots(job.project_id);
+  try {
+    const clips = [];
+    for (const shot of shots) {
+      if (!shot.video_asset_id) throw new Error("plano_sem_video");
+      const asset = await deps.store.findAsset(shot.video_asset_id);
+      if (!asset) throw new Error("plano_sem_video");
+      clips.push(await deps.loadMedia(asset.object_name));
+    }
+    const bytes = await deps.stitchClips(clips);
+    const assetId = newId();
+    const name = objectName(deps.config.mediaPrefix, job.user_id, "video", assetId, "mp4");
+    await deps.saveMedia(name, bytes, "video/mp4");
+    await deps.store.saveAsset({
+      id: assetId,
+      user_id: job.user_id,
+      created_at: deps.now().toISOString(),
+      object_name: name,
+      content_type: "video/mp4",
+      job_id: job.id,
+      kind: "video",
+      workflow: "montagem",
+      prompt: job.prompt,
+      mode: "auto",
+      project_id: job.project_id,
+    });
+    const project = await deps.store.findProject(job.project_id);
+    if (project) {
+      project.final_asset_id = assetId;
+      project.status = "done";
+      project.updated_at = deps.now().toISOString();
+      await deps.store.saveProject(project);
+    }
+    job.status = "done";
+    job.stage = "done";
+    job.progress = 100;
+    job.asset_id = assetId;
+    job.updated_at = deps.now().toISOString();
+    await deps.store.saveJob(job);
+    return json(200, { ok: true, asset_id: assetId });
+  } catch (error) {
+    return failJob(job, deps, error instanceof Error ? error.message : "montagem_falhou", true);
   }
 }
 
@@ -739,9 +830,13 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
       media_path: `/v1/media/${asset.id}`,
       tags: asset.tags || [],
       folder: asset.folder || null,
+      last_frame_asset_id: asset.last_frame_asset_id || null,
+      last_frame_path: asset.last_frame_asset_id ? `/v1/media/${asset.last_frame_asset_id}` : null,
     });
   }
-  return json(200, { items });
+  const hidden = new Set(["ultimo_quadro"]);
+  const shown = items.filter((item) => !hidden.has(String(item.workflow || "")));
+  return json(200, { items: shown });
 }
 
 async function deleteGalleryItem(req: AppRequest, deps: Deps, id: string): Promise<AppResponse> {
@@ -894,6 +989,8 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
         steps: options.steps,
         cfg: options.cfg,
         upsampler: options.upsampler,
+        project_id: readNullable(entry, "project_id"),
+        shot_id: readNullable(entry, "shot_id"),
       });
     }
   }
@@ -1070,6 +1167,8 @@ type Item = {
   steps: number | null;
   cfg: number | null;
   upsampler: boolean | null;
+  project_id: string | null;
+  shot_id: string | null;
 };
 
 function readString(body: unknown, key: string): string {

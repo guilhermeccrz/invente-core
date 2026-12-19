@@ -19,6 +19,9 @@ fi
 if gcloud secrets describe inventa-google-client-id --project "${PROJECT}" >/dev/null 2>&1; then
   SECRETS="${SECRETS},GOOGLE_CLIENT_ID=inventa-google-client-id:latest,GOOGLE_CLIENT_SECRET=inventa-google-client-secret:latest"
 fi
+if gcloud secrets describe inventa-openai-api-key --project "${PROJECT}" >/dev/null 2>&1; then
+  SECRETS="${SECRETS},OPEN_AI_KEY=inventa-openai-api-key:latest"
+fi
 
 COMMON="^|^GOOGLE_CLOUD_PROJECT=${PROJECT}|PUBLIC_API_URL=https://api.invente.ai|PUBLIC_APP_URL=https://invente.ai|MEDIA_BUCKET=${BUCKET}|MEDIA_PREFIX=invente.ai/|TASKS_LOCATION=${REGION}|TASKS_QUEUE=inventa-jobs|TASKS_INVOKER_EMAIL=${SA}|DATA_BACKEND=firestore|POD_USD_PER_HOUR=0.70|TOKEN_USD=0.001|TOKEN_MARGIN=1.5|EMAIL_FROM=Invente.AI <support@invente.ai>|MAIL_FROM=Invente.AI <support@invente.ai>"
 
@@ -29,7 +32,7 @@ gcloud run deploy inventa-worker \
   --service-account "${SA}" \
   --min-instances=0 \
   --max-instances=2 \
-  --memory=512Mi \
+  --memory=1Gi \
   --cpu=1 \
   --timeout=1800 \
   --concurrency=1 \
