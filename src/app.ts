@@ -13,7 +13,7 @@ import type { Asset, Job, JobStage, Pod, Store, User } from "./store.js";
 import { applyCharacterMentions, finishShotJob, routeStudio } from "./studio.js";
 import type { PlannedShot } from "./planner.js";
 import { swaggerFile } from "./swagger.js";
-import { applyFlux3References, applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, allowedFlux3Cfg, allowedFlux3Steps, allowedFrame, allowedLtxFps, allowedLtxFrame, allowedLtxSeconds, allowedMinimaxAspect, allowedMinimaxSeconds, FLUX3_REFERENCE_LIMIT, IMAGE_FRAMES, patchWorkflow } from "./workflow.js";
+import { applyFlux3References, applyFlux3Settings, applyFrameSize, applyLtxSettings, applyMinimaxSettings, allowedFlux3Cfg, allowedFlux3Steps, allowedFrame, allowedLtxFps, allowedLtxFrame, allowedLtxSeconds, allowedMinimaxAspect, allowedMinimaxSeconds, FLUX3_REFERENCE_LIMIT, IMAGE_FRAMES, MINIMAX_IMAGE_LIMIT, MINIMAX_VIDEO_LIMIT, patchWorkflow } from "./workflow.js";
 
 const ALLOWED_ORIGINS = new Set(["https://invente.ai", "https://www.invente.ai", "http://localhost:3000"]);
 const MAX_ITEMS = 6;
@@ -359,6 +359,7 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
         seed: item.seed ?? randomInt(1, 2 ** 47),
         image_asset_id: item.image_asset_id,
         video_asset_id: item.video_asset_id,
+        video_asset_ids: item.video_asset_ids,
         width: item.width,
         height: item.height,
         duration_seconds: item.duration_seconds,
@@ -605,16 +606,25 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
   if (job.image_asset_id && loaded.manifest.load_image) {
     imageName = await uploadAsset(deps, pod, token, job.user_id, job.image_asset_id);
   }
-  if (job.video_asset_id && loaded.manifest.load_video) {
+  const minimax = graph === "minimax_i2v" || graph === "minimax_i2v_bf16";
+  if (job.video_asset_id && (loaded.manifest.load_video || minimax)) {
     videoName = await uploadAsset(deps, pod, token, job.user_id, job.video_asset_id);
   }
-  if (job.last_image_asset_id && spec.last_frame) {
+  if (job.last_image_asset_id && (spec.last_frame || minimax)) {
     lastImageName = await uploadAsset(deps, pod, token, job.user_id, job.last_image_asset_id);
   }
   const referenceNames: string[] = [];
   if (imageName) referenceNames.push(imageName);
   for (const assetId of job.reference_asset_ids || []) {
     referenceNames.push(await uploadAsset(deps, pod, token, job.user_id, assetId));
+  }
+  if (lastImageName && minimax) referenceNames.push(lastImageName);
+  const videoNames: string[] = [];
+  if (videoName && minimax) videoNames.push(videoName);
+  if (minimax) {
+    for (const assetId of job.video_asset_ids || []) {
+      videoNames.push(await uploadAsset(deps, pod, token, job.user_id, assetId));
+    }
   }
   const prompt = patchWorkflow(loaded.prompt, loaded.manifest, {
     prompt: job.prompt,
@@ -624,12 +634,12 @@ async function generate(job: Job, pod: Pod, deps: Deps): Promise<PodResult> {
     disconnectImage: spec.drops_image === true && !job.image_asset_id,
   });
   if (job.width && job.height) applyFrameSize(prompt, graph, job.width, job.height);
-  if (graph === "minimax_i2v" || graph === "minimax_i2v_bf16") {
+  if (minimax) {
     applyMinimaxSettings(prompt, {
       seconds: job.duration_seconds || 5,
       aspect: job.aspect_ratio || "1:1 (Square)",
-      scaleReference: Boolean(imageName),
-      lastImageName,
+      imageNames: referenceNames,
+      videoNames,
     });
   }
   if (graph === "ltx2_3_i2v") {
@@ -721,6 +731,10 @@ async function validateAssets(deps: Deps, userId: string, item: Item): Promise<s
   }
   if (item.video_asset_id) {
     const asset = await deps.store.findAsset(item.video_asset_id);
+    if (!asset || asset.user_id !== userId || asset.kind !== "video" || asset.deleted_at) return "asset_ausente";
+  }
+  for (const assetId of item.video_asset_ids || []) {
+    const asset = await deps.store.findAsset(assetId);
     if (!asset || asset.user_id !== userId || asset.kind !== "video" || asset.deleted_at) return "asset_ausente";
   }
   if (item.last_image_asset_id) {
@@ -964,9 +978,14 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
     const options = readVideoOptions(entry, choice.workflow);
     if (options === "invalid") return { error: "dados_invalidos", status: 400 };
     const lastImage = readNullable(entry, "last_image_asset_id");
-    if (lastImage && !spec.last_frame) return { error: "dados_invalidos", status: 400 };
+    const minimax = choice.workflow === "minimax_i2v" || choice.workflow === "minimax_i2v_bf16";
+    if (lastImage && !spec.last_frame && !minimax) return { error: "dados_invalidos", status: 400 };
     const references = readReferenceIds(entry, choice.workflow);
     if (references === "invalid" || (references.length > 0 && !image) || (image && references.includes(image))) return { error: "dados_invalidos", status: 400 };
+    if (lastImage && minimax && (lastImage === image || references.includes(lastImage))) return { error: "dados_invalidos", status: 400 };
+    const extraVideos = readVideoIds(entry, choice.workflow);
+    if (extraVideos === "invalid" || (extraVideos.length > 0 && !video) || (video && extraVideos.includes(video))) return { error: "dados_invalidos", status: 400 };
+    if (video && spec.video === "no") return { error: "dados_invalidos", status: 400 };
     const seed = readSeed(entry);
     for (let index = 0; index < count; index += 1) {
       items.push({
@@ -979,6 +998,7 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
         seed: index === 0 ? seed : null,
         image_asset_id: image,
         video_asset_id: video,
+        video_asset_ids: extraVideos.length ? extraVideos : null,
         width: frame?.width ?? null,
         height: frame?.height ?? null,
         duration_seconds: options.seconds,
@@ -1157,6 +1177,7 @@ type Item = {
   seed: number | null;
   image_asset_id: string | null;
   video_asset_id: string | null;
+  video_asset_ids: string[] | null;
   width: number | null;
   height: number | null;
   duration_seconds: number | null;
@@ -1246,7 +1267,22 @@ function readReferenceIds(body: unknown, workflow: string): string[] | "invalid"
   if (!Array.isArray(value)) return "invalid";
   if (value.length === 0) return [];
   const flux = workflow === "flux3_klein_t2i" || workflow === "flux3_klein_edit";
-  if (!flux || value.length > FLUX3_REFERENCE_LIMIT - 1) return "invalid";
+  const minimax = workflow === "minimax_i2v" || workflow === "minimax_i2v_bf16";
+  const limit = flux ? FLUX3_REFERENCE_LIMIT - 1 : minimax ? MINIMAX_IMAGE_LIMIT - 1 : 0;
+  if (!limit || value.length > limit) return "invalid";
+  const ids = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80);
+  if (ids.length !== value.length || new Set(ids).size !== ids.length) return "invalid";
+  return ids;
+}
+
+function readVideoIds(body: unknown, workflow: string): string[] | "invalid" {
+  if (!body || typeof body !== "object" || !("video_asset_ids" in body)) return [];
+  const value = (body as Record<string, unknown>).video_asset_ids;
+  if (value == null) return [];
+  if (!Array.isArray(value)) return "invalid";
+  if (value.length === 0) return [];
+  const minimax = workflow === "minimax_i2v" || workflow === "minimax_i2v_bf16";
+  if (!minimax || value.length > MINIMAX_VIDEO_LIMIT - 1) return "invalid";
   const ids = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80);
   if (ids.length !== value.length || new Set(ids).size !== ids.length) return "invalid";
   return ids;

@@ -64,7 +64,7 @@ export async function applyCharacterMentions(store: Store, userId: string, promp
       if (extra !== image && !refs.includes(extra)) refs.push(extra);
     }
   }
-  return { prompt: `${notes} ${prompt}`.trim().slice(0, 2000), image_asset_id: image, reference_asset_ids: refs.slice(0, 4) };
+  return { prompt: `${notes} ${prompt}`.trim().slice(0, 2000), image_asset_id: image, reference_asset_ids: refs.slice(0, 8) };
 }
 
 export async function finishShotJob(deps: Deps, jobId: string, assetId: string, kind: "image" | "video", lastFrameAssetId: string | null): Promise<void> {

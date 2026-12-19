@@ -101,6 +101,8 @@ export type ModelSettings = {
   aspects?: { id: string; label: string }[];
   default_aspect?: string;
   last_frame?: boolean;
+  reference_images?: number;
+  reference_videos?: number;
   fps?: number[];
   default_fps?: number;
   frames?: { label: string; width: number; height: number }[];
@@ -112,7 +114,9 @@ export type ModelSettings = {
 };
 
 export function modelSettings(id: string): ModelSettings | undefined {
-  if (id === "minimax_i2v" || id === "minimax_i2v_bf16") return { ...minimaxSettings(), last_frame: true };
+  if (id === "minimax_i2v" || id === "minimax_i2v_bf16") {
+    return { ...minimaxSettings(), reference_images: MINIMAX_IMAGE_LIMIT, reference_videos: MINIMAX_VIDEO_LIMIT };
+  }
   if (id === "ltx2_3_i2v") {
     return {
       seconds: [...LTX_SECONDS],
@@ -154,43 +158,38 @@ export function allowedFlux3Cfg(value: number): boolean {
   return (FLUX3_CFGS as readonly number[]).includes(value);
 }
 
-/** A foto de referência entra no tamanho que o seletor de proporção calculou. Sem isso o MiniMax recusa o primeiro quadro. */
+export const MINIMAX_IMAGE_LIMIT = 9;
+export const MINIMAX_VIDEO_LIMIT = 3;
+
+/** O grafo de referência aceita até 9 imagens e 3 vídeos. A ordem vira <Picture N> e <Video N> no texto. */
 export function applyMinimaxSettings(
   prompt: ComfyPrompt,
-  input: { seconds: number; aspect: string; scaleReference: boolean; lastImageName?: string | null },
+  input: { seconds: number; aspect: string; imageNames: string[]; videoNames: string[] },
 ): void {
-  const duration = prompt["105_111"];
+  const duration = prompt["132"];
   const resolution = prompt["115"];
-  const model = prompt["105_104"];
-  if (!duration || !resolution || !model) throw new Error("workflow_invalido");
+  const model = prompt["136"];
+  if (!duration || !resolution || !model || model.class_type !== "MiniMaxH3ReferenceToVideo") throw new Error("workflow_invalido");
   duration.inputs.value = input.seconds;
   resolution.inputs.aspect_ratio = input.aspect;
-  if (input.scaleReference) {
-    prompt.ref_scale = {
-      class_type: "ImageScale",
-      inputs: {
-        image: ["114", 0],
-        upscale_method: "lanczos",
-        width: ["115", 0],
-        height: ["115", 1],
-        crop: "center",
-      },
-    };
-    model.inputs.first_frame = ["ref_scale", 0];
+  for (const key of Object.keys(model.inputs)) {
+    if (key.startsWith("ref_images.") || key.startsWith("ref_videos.") || key.startsWith("ref_video_audios.")) delete model.inputs[key];
   }
-  if (!input.lastImageName) return;
-  prompt["116"] = { class_type: "LoadImage", inputs: { image: input.lastImageName } };
-  prompt.ref_scale_last = {
-    class_type: "ImageScale",
-    inputs: {
-      image: ["116", 0],
-      upscale_method: "lanczos",
-      width: ["115", 0],
-      height: ["115", 1],
-      crop: "center",
-    },
-  };
-  model.inputs.last_frame = ["ref_scale_last", 0];
+  delete prompt["137"];
+  delete prompt["139"];
+  input.imageNames.slice(0, MINIMAX_IMAGE_LIMIT).forEach((name, index) => {
+    const node = index === 0 ? "137" : `ref_image_${index}`;
+    prompt[node] = { class_type: "LoadImage", inputs: { image: name } };
+    model.inputs[`ref_images.ref_image_${index}`] = [node, 0];
+  });
+  input.videoNames.slice(0, MINIMAX_VIDEO_LIMIT).forEach((name, index) => {
+    const load = `ref_video_${index}`;
+    const split = `ref_video_frames_${index}`;
+    prompt[load] = { class_type: "LoadVideo", inputs: { file: name } };
+    prompt[split] = { class_type: "GetVideoComponents", inputs: { video: [load, 0] } };
+    model.inputs[`ref_videos.ref_video_${index}`] = [split, 0];
+    model.inputs[`ref_video_audios.ref_video_audio_${index}`] = [split, 1];
+  });
 }
 
 export function applyLtxSettings(

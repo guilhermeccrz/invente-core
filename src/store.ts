@@ -30,6 +30,7 @@ export type Job = {
   seed: number;
   image_asset_id: string | null;
   video_asset_id: string | null;
+  video_asset_ids?: string[] | null;
   width: number | null;
   height: number | null;
   duration_seconds?: number | null;

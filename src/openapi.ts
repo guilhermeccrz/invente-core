@@ -34,8 +34,9 @@ export function openApiSpec(publicApiUrl: string) {
             prompt: { type: "string", maxLength: 2000 },
             seed: { type: "integer" },
             image_asset_id: { type: "string", nullable: true },
-            reference_asset_ids: { type: "array", maxItems: 3, items: { type: "string" } },
+            reference_asset_ids: { type: "array", maxItems: 8, items: { type: "string" } },
             video_asset_id: { type: "string", nullable: true },
+            video_asset_ids: { type: "array", maxItems: 2, items: { type: "string" } },
           },
         },
         credenciais: {

@@ -53,43 +53,53 @@ test("flux sem imagem usa o grafo de texto e com imagem usa o de referencia", ()
   assert.equal(edit.prompt["98_12"], undefined);
 });
 
-test("minimax guarda segundos e proporcao e escala a foto de referencia", () => {
+test("minimax guarda segundos e proporcao e liga varias imagens e videos", () => {
   const loaded = loadWorkflow("minimax_i2v");
-  const withImage = patchWorkflow(loaded.prompt, loaded.manifest, {
-    prompt: "um barco",
+  assert.equal(loaded.prompt["127"].inputs.unet_name, "minimax_h3_ref2va_pruned_int8_convrot.safetensors");
+  assert.equal(loaded.prompt["136"].class_type, "MiniMaxH3ReferenceToVideo");
+  assert.equal(loaded.prompt["92"].inputs.format, "auto");
+  assert.equal(loaded.prompt["92"].inputs["format.codec"], "auto");
+  const withRefs = patchWorkflow(loaded.prompt, loaded.manifest, {
+    prompt: "Use <Picture 1> e <Video 1>",
     seed: 7,
     imageName: "foto.png",
   });
-  applyMinimaxSettings(withImage, { seconds: 8, aspect: "16:9 (Widescreen)", scaleReference: true });
-  assert.equal(withImage["105_111"].inputs.value, 8);
-  assert.equal(withImage["115"].inputs.aspect_ratio, "16:9 (Widescreen)");
-  assert.equal(withImage["114"].inputs.image, "foto.png");
-  assert.deepEqual(withImage["105_104"].inputs.first_frame, ["ref_scale", 0]);
-  assert.deepEqual(withImage.ref_scale.inputs.width, ["115", 0]);
-  assert.deepEqual(withImage.ref_scale.inputs.height, ["115", 1]);
+  applyMinimaxSettings(withRefs, {
+    seconds: 8,
+    aspect: "16:9 (Widescreen)",
+    imageNames: ["foto.png", "outra.png"],
+    videoNames: ["cena.mp4"],
+  });
+  assert.equal(withRefs["132"].inputs.value, 8);
+  assert.equal(withRefs["115"].inputs.aspect_ratio, "16:9 (Widescreen)");
+  assert.equal(withRefs["138"].inputs.value, "Use <Picture 1> e <Video 1>");
+  assert.equal(withRefs["129"].inputs.noise_seed, 7);
+  assert.equal(withRefs["137"].inputs.image, "foto.png");
+  assert.equal(withRefs.ref_image_1.inputs.image, "outra.png");
+  assert.deepEqual(withRefs["136"].inputs["ref_images.ref_image_0"], ["137", 0]);
+  assert.deepEqual(withRefs["136"].inputs["ref_images.ref_image_1"], ["ref_image_1", 0]);
+  assert.equal(withRefs.ref_video_0.inputs.file, "cena.mp4");
+  assert.deepEqual(withRefs["136"].inputs["ref_videos.ref_video_0"], ["ref_video_frames_0", 0]);
+  assert.deepEqual(withRefs["136"].inputs["ref_video_audios.ref_video_audio_0"], ["ref_video_frames_0", 1]);
+  assert.equal(withRefs["139"], undefined);
 
   const textOnly = patchWorkflow(structuredClone(loaded.prompt), loaded.manifest, {
     prompt: "um barco",
     seed: 7,
     disconnectImage: true,
   });
-  applyMinimaxSettings(textOnly, { seconds: 5, aspect: "1:1 (Square)", scaleReference: false });
-  assert.equal(textOnly["114"], undefined);
-  assert.equal(textOnly["105_104"].inputs.first_frame, undefined);
-  assert.equal(textOnly.ref_scale, undefined);
+  applyMinimaxSettings(textOnly, { seconds: 5, aspect: "1:1 (Square)", imageNames: [], videoNames: [] });
+  assert.equal(textOnly["137"], undefined);
+  assert.equal(textOnly["136"].inputs["ref_images.ref_image_0"], undefined);
+  assert.equal(textOnly["136"].inputs["ref_images.ref_image_1"], undefined);
 });
 
-test("minimax bf16 troca so o unet e aceita o ultimo quadro", () => {
+test("minimax bf16 usa o mesmo grafo de referencia", () => {
   const int8 = loadWorkflow("minimax_i2v");
   const bf16 = loadWorkflow("minimax_i2v_bf16");
-  assert.equal(int8.prompt["105_6"].inputs.unet_name, "minimax_h3_fl2va_pruned_int8_convrot.safetensors");
-  assert.equal(bf16.prompt["105_6"].inputs.unet_name, "minimax_h3_fl2va_pruned_bf16.safetensors");
-  assert.equal(bf16.prompt["105_13"].inputs.clip_name, "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
-  const patched = patchWorkflow(bf16.prompt, bf16.manifest, { prompt: "um barco", seed: 3, imageName: "a.png" });
-  applyMinimaxSettings(patched, { seconds: 6, aspect: "9:16 (Portrait Widescreen)", scaleReference: true, lastImageName: "b.png" });
-  assert.equal(patched["116"].inputs.image, "b.png");
-  assert.deepEqual(patched["105_104"].inputs.last_frame, ["ref_scale_last", 0]);
-  assert.deepEqual(patched["105_104"].inputs.first_frame, ["ref_scale", 0]);
+  assert.equal(bf16.prompt["127"].inputs.unet_name, int8.prompt["127"].inputs.unet_name);
+  assert.equal(bf16.prompt["128"].inputs.clip_name, "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+  assert.equal(bf16.manifest.prompt[0]?.node, "138");
 });
 
 test("ltx pede uma imagem, flux 3 troca o grafo e wan bf16 pede imagem e video", () => {
