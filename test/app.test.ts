@@ -784,7 +784,8 @@ test("originais da home listam os tres filmes e redirecionam para o storage", as
   const deps = makeDeps();
   const listed = await handle({ method: "GET", path: "/v1/originals", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(listed.status, 200);
-  assert.deepEqual((listed.body as { items: { id: string; video_url: string }[] }).items.map((item) => item.id), ["cyberpunk", "new-lands", "order-in-hell"]);
+  assert.deepEqual((listed.body as { items: { id: string; title: string; video_url: string }[] }).items.map((item) => item.id), ["cyberpunk", "new-lands", "order-in-hell"]);
+  assert.equal((listed.body as { items: { title: string }[] }).items[0].title, "The last mission");
   const video = await handle({ method: "GET", path: "/v1/originals/cyberpunk", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(video.status, 302);
   assert.equal(video.headers.location, "https://signed.example/invente.ai/originals/cyberpunk.mp4");

@@ -970,7 +970,7 @@ async function listCommunity(deps: Deps): Promise<AppResponse> {
 }
 
 const ORIGINALS = [
-  { id: "cyberpunk", title: "Cyberpunk", video: "invente.ai/originals/cyberpunk.mp4", poster: "invente.ai/originals/cyberpunk.jpg" },
+  { id: "cyberpunk", title: "The last mission", video: "invente.ai/originals/cyberpunk.mp4", poster: "invente.ai/originals/cyberpunk.jpg" },
   { id: "new-lands", title: "New Lands", video: "invente.ai/originals/new-lands.mp4", poster: "invente.ai/originals/new-lands.jpg" },
   { id: "order-in-hell", title: "Order in Hell", video: "invente.ai/originals/order-in-hell.mp4", poster: "invente.ai/originals/order-in-hell.jpg" },
 ] as const;
