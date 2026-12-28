@@ -8,6 +8,12 @@ test("aviso de job usa o texto da invente.ai", () => {
   assert.equal(mail.to, "ana@invente.ai");
   assert.match(mail.subject, /invente\.ai/);
   assert.match(mail.html, /Abrir resultado/);
+  assert.match(mail.html, /#08080d/);
+  assert.match(mail.html, /#7960f6/);
+  assert.match(mail.html, /#a38aff/);
+  assert.match(mail.html, /invente-logo\.png/);
+  assert.match(mail.html, /SEU ESTÚDIO CRIATIVO/);
+  assert.doesNotMatch(mail.html, /#f4f1e8/);
   assert.match(mail.text, /job1/);
 });
 
