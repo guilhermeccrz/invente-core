@@ -6,18 +6,18 @@ import { quoteRunware } from "../src/offers.js";
 import { defaultSettings } from "../src/aggregators.js";
 import { makeDeps } from "./app.test.js";
 
-const rates = { podUsdPerHour: 0.7, tokenUsd: 0.001, margin: 1.5 };
+const rates = { podUsdPerHour: 0.7, tokenUsd: 0.01, margin: 1.5 };
 
-test("preco do site e tres vezes o custo do agregador", () => {
-  assert.equal(tokensForCost(0.03, 0.001), 90);
-  assert.equal(tokensForCost(1.27415, 0.001), 3823);
+test("preco do site segue o markup de credito da tabela", () => {
+  assert.equal(tokensForCost(0.03, 0.01, 4), 12);
+  assert.equal(tokensForCost(0.33, 0.01, 1.7), 57);
   const settings = defaultSettings();
   const seedance = quoteRunware("seedance-2-6", rates, settings, { seconds: 5, resolution: "720p", audio: true });
-  assert.equal(seedance.tokens, tokensForCost(seedance.cost_usd, 0.001));
-  assert.ok(seedance.tokens > 3000);
+  assert.equal(seedance.tokens, tokensForCost(seedance.cost_usd, 0.01, 1.7));
+  assert.equal(seedance.markup, 1.7);
   const kling = quoteRunware("kling-4-5", rates, settings, { seconds: 5, resolution: "480p" });
   assert.equal(kling.cost_usd, 0.33);
-  assert.equal(kling.tokens, 990);
+  assert.equal(kling.tokens, 57);
 });
 
 test("preco padrao do Ideogram usa a qualidade media", () => {
@@ -68,6 +68,7 @@ test("admin entra com a senha e conta contas removidas", async () => {
     email_verified: true,
     created_at: "2026-11-16T00:00:00.000Z",
     token_balance: 10,
+    credit_unit: "usd_cent",
   });
   const removed = await handle({ method: "POST", path: "/v1/admin/users/user-1/remove", query: new URLSearchParams(), headers: {}, body: {}, cookies: { invente_admin: cookie } }, deps);
   assert.equal(removed.status, 200);

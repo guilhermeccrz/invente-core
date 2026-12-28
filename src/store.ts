@@ -7,6 +7,17 @@ export type User = {
   created_at: string;
   token_balance: number;
   deleted_at?: string | null;
+  credit_unit?: "usd_cent" | null;
+  plan?: "standard" | "plus" | "pro" | null;
+  plan_interval?: "month" | "year" | null;
+  plan_status?: "active" | "past_due" | "canceled" | null;
+  stripe_customer_id?: string | null;
+  stripe_subscription_id?: string | null;
+  cycle_credits?: number | null;
+  cycle_ends_at?: string | null;
+  next_drip_at?: string | null;
+  drips_left?: number | null;
+  billing_frozen?: boolean | null;
 };
 
 export type SessionDoc = { id: string; user_id: string; expires_at: string };
@@ -60,6 +71,9 @@ export type Job = {
   render_mode?: string | null;
   audio?: boolean | null;
   output_format?: string | null;
+  remote_task_id?: string | null;
+  remote_result_url?: string | null;
+  remote_cost?: number | null;
 };
 
 export type Asset = {
@@ -140,7 +154,7 @@ export function compareCommunity(a: Asset, b: Asset): number {
   return a.created_at < b.created_at ? 1 : -1;
 }
 
-export type TokenReason = "geracao" | "estorno" | "credito_manual";
+export type TokenReason = "geracao" | "estorno" | "credito_manual" | "assinatura" | "ciclo_expirado";
 
 export type TokenAdjustment = {
   userId: string;
@@ -170,6 +184,7 @@ export type Store = {
   findUserByEmail(email: string): Promise<User | null>;
   findUserById(id: string): Promise<User | null>;
   findUserByGoogleSub(sub: string): Promise<User | null>;
+  findUserByStripeCustomer(customerId: string): Promise<User | null>;
   saveUser(user: User): Promise<void>;
   deleteUser(id: string): Promise<void>;
   listUsers(): Promise<User[]>;
@@ -185,7 +200,10 @@ export type Store = {
   deleteToken(kind: TokenKind, id: string): Promise<void>;
   saveJob(job: Job): Promise<void>;
   findJob(id: string): Promise<Job | null>;
+  findJobByRemoteTask(taskUUID: string): Promise<Job | null>;
   listJobs(userId: string): Promise<Job[]>;
+  hasBillingEvent(id: string): Promise<boolean>;
+  saveBillingEvent(id: string): Promise<void>;
   saveAsset(asset: Asset): Promise<void>;
   findAsset(id: string): Promise<Asset | null>;
   listAssets(userId: string): Promise<Asset[]>;
@@ -220,6 +238,7 @@ export function memoryStore(): Store {
   const projects: Project[] = [];
   const shots: Shot[] = [];
   const credits = new Set<string>();
+  const billingEvents = new Set<string>();
   let platform: unknown = null;
   return {
     async findUserByEmail(email) {
@@ -230,6 +249,9 @@ export function memoryStore(): Store {
     },
     async findUserByGoogleSub(sub) {
       return users.find((user) => user.google_sub === sub) ?? null;
+    },
+    async findUserByStripeCustomer(customerId) {
+      return users.find((user) => user.stripe_customer_id === customerId) ?? null;
     },
     async saveUser(user) {
       const index = users.findIndex((item) => item.id === user.id);
@@ -283,6 +305,15 @@ export function memoryStore(): Store {
     async findJob(id) {
       return jobs.find((job) => job.id === id) ?? null;
     },
+    async findJobByRemoteTask(taskUUID) {
+      return jobs.find((job) => job.remote_task_id === taskUUID) ?? null;
+    },
+    async hasBillingEvent(id) {
+      return billingEvents.has(id);
+    },
+    async saveBillingEvent(id) {
+      billingEvents.add(id);
+    },
     async listJobs(userId) {
       return jobs.filter((job) => job.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 80);
     },
@@ -313,7 +344,8 @@ export function memoryStore(): Store {
       const balance = user.token_balance ?? 0;
       if (input.delta < 0 && balance + input.delta < 0) return { error: "insuficiente" };
       user.token_balance = balance + input.delta;
-      if (input.reason === "credito_manual") credits.add(user.id);
+      if (input.delta < 0) user.cycle_credits = Math.max(0, (user.cycle_credits ?? 0) + input.delta);
+      if (input.reason === "credito_manual" || input.reason === "assinatura") credits.add(user.id);
       return { balance: user.token_balance };
     },
     async savePod(pod) {

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import bcrypt from "bcryptjs";
 import { PROVIDERS, RUNWARE_MODELS, priceKey, type ProviderId } from "./aggregators.js";
 import { quoteRunware } from "./offers.js";
 import { loadSettings, saveSettings } from "./platform.js";
@@ -23,7 +24,7 @@ export async function routeAdmin(req: AppRequest, deps: Deps): Promise<AppRespon
 
 async function adminLogin(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const password = readString(req.body, "password");
-  if (!deps.config.adminPassword || password !== deps.config.adminPassword) return json(401, { error: "credenciais_invalidas" });
+  if (!deps.config.adminPassword || !(await adminPasswordOk(password, deps.config.adminPassword))) return json(401, { error: "credenciais_invalidas" });
   const token = signAdmin(deps);
   return { status: 200, body: { ok: true }, headers: { "content-type": "application/json; charset=utf-8", "set-cookie": adminCookie(token, req, deps, 12 * 60 * 60) } };
 }
@@ -43,7 +44,7 @@ async function adminDashboard(req: AppRequest, deps: Deps): Promise<AppResponse>
   const cost = spent.reduce((sum, job) => sum + (job.cost_usd ?? 0), 0);
   const rates: Rates = { podUsdPerHour: deps.config.podUsdPerHour, tokenUsd: deps.config.tokenUsd, margin: deps.config.tokenMargin };
   return json(200, {
-    subscriptions: users.filter((user) => !user.deleted_at && credits.has(user.id)).length,
+    subscriptions: users.filter((user) => !user.deleted_at && (user.plan_status === "active" || credits.has(user.id))).length,
     active_accounts: users.filter((user) => !user.deleted_at).length,
     removed_accounts: users.filter((user) => Boolean(user.deleted_at)).length,
     accounts_with_balance: users.filter((user) => !user.deleted_at && (user.token_balance ?? 0) > 0).length,
@@ -52,7 +53,7 @@ async function adminDashboard(req: AppRequest, deps: Deps): Promise<AppResponse>
     aggregator_cost_usd: round(cost),
     profit_usd: round(revenue - cost),
     prices_checked_at: settings.checked_at,
-    markup: 3,
+    markup: 4,
     providers: PROVIDERS.map((provider) => ({ ...provider, enabled: settings.providers[provider.id] === true })),
     models: RUNWARE_MODELS.map((model) => {
       const price = settings.prices[priceKey("runware", model.id)] || model.fallback;
@@ -119,6 +120,14 @@ async function priceTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (req.headers["x-inventa-cron"] !== "precos") return json(403, { error: "fila_invalida" });
   const settings = await ensurePrices(deps.store, deps.now(), true);
   return json(200, { ok: true, prices_checked_at: settings.checked_at });
+}
+
+async function adminPasswordOk(password: string, stored: string): Promise<boolean> {
+  if (!password || !stored) return false;
+  if (/^\$2[aby]\$/.test(stored)) return bcrypt.compare(password, stored.replace(/^\$2y\$/, "$2a$"));
+  const left = Buffer.from(password);
+  const right = Buffer.from(stored);
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 function adminOk(req: AppRequest, deps: Deps): boolean {

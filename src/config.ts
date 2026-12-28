@@ -30,6 +30,8 @@ export type Config = {
   openAiKey: string;
   runwareKey: string;
   adminPassword: string;
+  stripeKey: string;
+  stripeWebhookSecret: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -62,7 +64,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tokenMargin: rates.margin,
     openAiKey: env.OPEN_AI_KEY || "",
     runwareKey: env.RUNWARE_API_KEY || env.RUNWARE || "",
-    adminPassword: env.ADMIN_PASSWORD || "",
+    adminPassword: env.ADM_PASS || env.ADMIN_PASSWORD || "",
+    stripeKey: env.STRIPE_SECRET_KEY || env.STRIPE_KEY || "",
+    stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || "",
   };
 }
 

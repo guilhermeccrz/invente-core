@@ -1,4 +1,4 @@
-import { findRunwareModel, generationCost, modelSettingsOf, priceKey, specOf, tokensForCost, RUNWARE_MODELS, type PlatformSettings } from "./aggregators.js";
+import { findRunwareModel, generationCost, markupFor, modelSettingsOf, priceKey, specOf, tokensForCost, RUNWARE_MODELS, type PlatformSettings } from "./aggregators.js";
 import { offersForPods, resolveChoice, type Quote, type Rates, type ResolvedChoice } from "./pricing.js";
 import { providerEnabled } from "./platform.js";
 
@@ -39,7 +39,8 @@ export function quoteRunware(id: string, rates: Rates, settings: PlatformSetting
     resolution: input.resolution ?? model.default_resolution,
     audio: input.audio ?? model.default_audio,
   });
-  const tokens = tokensForCost(cost, rates.tokenUsd);
+  const markup = markupFor(model);
+  const tokens = tokensForCost(cost, rates.tokenUsd, markup);
   return {
     id: model.id,
     kind: model.kind,
@@ -56,7 +57,7 @@ export function quoteRunware(id: string, rates: Rates, settings: PlatformSetting
     provider: "runware",
     cost_usd: cost,
     list_usd: price.list_usd,
-    markup: 3,
+    markup,
     badges: model.badges,
   };
 }

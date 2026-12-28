@@ -13,9 +13,9 @@ export function listen(deps: Deps, port: number) {
 async function onRequest(req: IncomingMessage, res: ServerResponse, deps: Deps) {
   const url = new URL(req.url || "/", "http://localhost");
   const limit = url.pathname === "/v1/assets" ? 18_000_000 : 1_000_000;
-  let body: unknown;
+  let parsed: { body: unknown; raw?: string };
   try {
-    body = await readBody(req, limit);
+    parsed = await readBody(req, limit, url.pathname === "/v1/hooks/stripe");
   } catch (error) {
     if (error instanceof Error && error.message === "body grande") {
       res.writeHead(413, { "content-type": "application/json; charset=utf-8" });
@@ -30,7 +30,8 @@ async function onRequest(req: IncomingMessage, res: ServerResponse, deps: Deps) 
       path: url.pathname,
       query: url.searchParams,
       headers: lowerHeaders(req.headers),
-      body,
+      body: parsed.body,
+      rawBody: parsed.raw,
       cookies: parseCookies(req.headers.cookie),
     } satisfies AppRequest,
     deps,
@@ -58,7 +59,7 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return cookies;
 }
 
-function readBody(req: IncomingMessage, limit: number): Promise<unknown> {
+function readBody(req: IncomingMessage, limit: number, keepRaw = false): Promise<{ body: unknown; raw?: string }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -72,11 +73,12 @@ function readBody(req: IncomingMessage, limit: number): Promise<unknown> {
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (chunks.length === 0) return resolve(undefined);
+      if (chunks.length === 0) return resolve({ body: undefined });
+      const raw = Buffer.concat(chunks).toString("utf8");
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        resolve({ body: JSON.parse(raw), raw: keepRaw ? raw : undefined });
       } catch {
-        resolve(undefined);
+        resolve({ body: undefined, raw: keepRaw ? raw : undefined });
       }
     });
     req.on("error", reject);

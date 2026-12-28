@@ -7,7 +7,8 @@ import type { PlatformSettings } from "./aggregators.js";
 import { routeAdmin } from "./admin.js";
 import { publicOffers, quoteRunware, resolveOffer } from "./offers.js";
 import { ensurePrices } from "./prices.js";
-import { runRunware } from "./runware.js";
+import { mediaFromRunware, pollRunwareOnce, runRunware, runwareHookOk, runwareHookToken, submitRunware, type RunwareAck } from "./runware.js";
+import { prepareUser, routeBilling } from "./billing.js";
 import { uploadToComfy, type PodResult, type PodRun } from "./comfy.js";
 import { EmailNotConfigured, notify, type Mailer } from "./email/notify.js";
 import { objectName } from "./mediaPath.js";
@@ -42,6 +43,7 @@ export type AppRequest = {
   query: URLSearchParams;
   headers: Record<string, string>;
   body: unknown;
+  rawBody?: string;
   cookies: Record<string, string>;
 };
 
@@ -127,6 +129,9 @@ async function route(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (method === "GET" && path.startsWith("/v1/jobs/")) return getJob(req, deps, path.slice("/v1/jobs/".length));
   if (method === "POST" && path === "/v1/tasks/jobs") return runTask(req, deps);
   if (method === "POST" && path === "/v1/tasks/trash") return runTrash(req, deps);
+  if (method === "POST" && path === "/v1/hooks/runware") return runwareHook(req, deps);
+  const billing = await routeBilling(req, deps);
+  if (billing) return billing;
   const admin = await routeAdmin(req, deps);
   if (admin) return admin;
   const studio = await routeStudio(req, deps);
@@ -161,6 +166,7 @@ async function register(req: AppRequest, deps: Deps): Promise<AppResponse> {
     email_verified: false,
     created_at: deps.now().toISOString(),
     token_balance: 0,
+    credit_unit: "usd_cent",
   };
   const token = newToken();
   const tokenDoc = {
@@ -283,6 +289,7 @@ async function googleCallback(req: AppRequest, deps: Deps): Promise<AppResponse>
       email_verified: true,
       created_at: deps.now().toISOString(),
       token_balance: 0,
+      credit_unit: "usd_cent",
     };
   }
   if (user.deleted_at) {
@@ -301,7 +308,15 @@ async function googleCallback(req: AppRequest, deps: Deps): Promise<AppResponse>
 async function me(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const user = await currentUser(req, deps);
   if (!user) return json(401, { error: "sem_sessao" });
-  return json(200, { id: user.id, email: user.email, token_balance: user.token_balance ?? 0 });
+  return json(200, {
+    id: user.id,
+    email: user.email,
+    token_balance: user.token_balance ?? 0,
+    plan: user.plan || null,
+    plan_status: user.plan_status || null,
+    plan_interval: user.plan_interval || null,
+    cycle_ends_at: user.cycle_ends_at || null,
+  });
 }
 
 async function listWorkflows(deps: Deps): Promise<AppResponse> {
@@ -318,6 +333,7 @@ async function listWorkflows(deps: Deps): Promise<AppResponse> {
 async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const user = await currentUser(req, deps);
   if (!user) return json(401, { error: "sem_sessao" });
+  if (user.billing_frozen) return json(402, { error: "cobranca_suspensa" });
   const settings = await ensurePrices(deps.store, deps.now());
   const parsed = parseItems(req.body, req.path === "/v1/jobs", ratesOf(deps.config), settings);
   if ("error" in parsed) return json(parsed.status, { error: parsed.error });
@@ -433,6 +449,9 @@ async function getJob(req: AppRequest, deps: Deps, id: string): Promise<AppRespo
   if (!user) return json(401, { error: "sem_sessao" });
   const job = await deps.store.findJob(id);
   if (!job || job.user_id !== user.id) return json(404, { error: "nao_encontrado" });
+  if (job.provider === "runware" && job.status === "running" && job.remote_task_id && deps.now().getTime() - Date.parse(job.updated_at) > 20_000) {
+    await deps.enqueue(job.id);
+  }
   if (job.status === "queued" && deps.now().getTime() - Date.parse(job.updated_at) > 60_000) {
     const again = await deps.enqueue(job.id);
     if (again === "sent") {
@@ -480,7 +499,8 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (req.headers["x-cloudtasks-queuename"] !== deps.config.tasksQueue) return json(403, { error: "fila_invalida" });
   const jobId = readString(req.body, "jobId");
   const job = jobId ? await deps.store.findJob(jobId) : null;
-  if (!job || job.status === "done" || job.status === "error" || job.status === "running") return json(200, { ok: true, ignored: true });
+  if (!job || job.status === "done" || job.status === "error") return json(200, { ok: true, ignored: true });
+  if (job.status === "running" && !(job.provider === "runware" && job.remote_task_id)) return json(200, { ok: true, ignored: true });
   if (job.workflow === "montagem") return runMontage(job, deps);
   if (job.provider === "runware") return runRemoteJob(job, deps);
   const pod = await claimReadyPod(job, deps);
@@ -571,63 +591,136 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
 }
 
 async function runRemoteJob(job: Job, deps: Deps): Promise<AppResponse> {
-  job.status = "running";
-  job.stage = "generating";
-  job.progress = 35;
-  job.started_at = deps.now().toISOString();
-  job.updated_at = job.started_at;
-  await deps.store.saveJob(job);
   const user = await deps.store.findUserById(job.user_id);
+  const media = {
+    key: deps.config.runwareKey,
+    webhookUrl: job.kind === "video" ? `${deps.config.publicApiUrl}/v1/hooks/runware?token=${encodeURIComponent(runwareHookToken(deps.config.sessionSecret))}&job=${encodeURIComponent(job.id)}` : undefined,
+    loadAsset: async (assetId: string) => {
+      const asset = await deps.store.findAsset(assetId);
+      if (!asset || asset.user_id !== job.user_id) throw new Error("asset_ausente");
+      return { bytes: await deps.loadMedia(asset.object_name), contentType: asset.content_type };
+    },
+  };
   try {
-    const result = await runRunware(job, {
-      key: deps.config.runwareKey,
-      loadAsset: async (assetId) => {
-        const asset = await deps.store.findAsset(assetId);
-        if (!asset || asset.user_id !== job.user_id) throw new Error("asset_ausente");
-        return { bytes: await deps.loadMedia(asset.object_name), contentType: asset.content_type };
-      },
-    });
-    if (typeof result.cost === "number") job.cost_usd = result.cost;
-    job.stage = "saving";
-    job.progress = 95;
-    job.updated_at = deps.now().toISOString();
-    await deps.store.saveJob(job);
-    const assetId = newId();
-    const name = objectName(deps.config.mediaPrefix, job.user_id, job.kind, assetId, extOf(result.contentType, result.url));
-    await deps.saveMedia(name, result.bytes, result.contentType);
-    const asset: Asset = {
-      id: assetId,
-      user_id: job.user_id,
-      created_at: deps.now().toISOString(),
-      object_name: name,
-      content_type: result.contentType,
-      job_id: job.id,
-      kind: job.kind,
-      workflow: job.workflow,
-      prompt: job.prompt,
-      mode: job.mode,
-    };
-    await deps.store.saveAsset(asset);
-    await finishShotJob(deps, job.id, assetId, job.kind, null);
-    job.status = "done";
-    job.stage = "done";
-    job.progress = 100;
-    job.asset_id = assetId;
-    job.error = null;
-    job.tokens_state = "spent";
-    job.updated_at = deps.now().toISOString();
-    await deps.store.saveJob(job);
-    if (user) {
-      try {
-        await notify(deps.mailer, { kind: "job_ready", to: user.email, jobId: job.id, link: `${deps.config.publicAppUrl}/jobs/${job.id}` });
-      } catch {
-        // O arquivo já está no bucket.
+    if (job.remote_result_url) return finishRemoteJob(job, deps, user, { taskUUID: job.remote_task_id || "", videoURL: job.kind === "video" ? job.remote_result_url : undefined, imageURL: job.kind === "image" ? job.remote_result_url : undefined, cost: job.remote_cost ?? undefined });
+    if (job.kind === "video") {
+      if (!job.remote_task_id) {
+        job.status = "running";
+        job.stage = "generating";
+        job.progress = 35;
+        job.started_at = job.started_at || deps.now().toISOString();
+        job.updated_at = deps.now().toISOString();
+        await deps.store.saveJob(job);
+        const submitted = await submitRunware(job, media);
+        job.remote_task_id = submitted.taskUUID;
+        job.updated_at = deps.now().toISOString();
+        await deps.store.saveJob(job);
+        if (submitted.videoURL) return finishRemoteJob(job, deps, user, submitted);
+        const delivery = await deps.enqueue(job.id, 12);
+        if (delivery === "skipped") {
+          const ready = await waitForRunware(deps.config.runwareKey, submitted.taskUUID);
+          return finishRemoteJob(job, deps, user, ready);
+        }
+        return json(200, { ok: true, waiting: true });
       }
+      const row = await pollRunwareOnce(deps.config.runwareKey, job.remote_task_id);
+      if (row.status === "error") throw new Error(String(row.error || "runware_falhou"));
+      if (row.videoURL || row.status === "success") return finishRemoteJob(job, deps, user, row);
+      job.updated_at = deps.now().toISOString();
+      await deps.store.saveJob(job);
+      await deps.enqueue(job.id, 8);
+      return json(200, { ok: true, waiting: true });
     }
-    return json(200, { ok: true, asset_id: assetId });
+    job.status = "running";
+    job.stage = "generating";
+    job.progress = 35;
+    job.started_at = deps.now().toISOString();
+    job.updated_at = job.started_at;
+    await deps.store.saveJob(job);
+    const result = await runRunware(job, media);
+    return finishRemoteJob(job, deps, user, { taskUUID: job.remote_task_id || "", imageURL: result.url, cost: result.cost ?? undefined }, result);
   } catch (error) {
     return failJob(job, deps, safeReason(error), true, user);
   }
+}
+
+async function waitForRunware(key: string, taskUUID: string): Promise<RunwareAck> {
+  const started = Date.now();
+  let wait = 2000;
+  while (Date.now() - started < 15 * 60_000) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    wait = Math.min(8000, wait + 1000);
+    const row = await pollRunwareOnce(key, taskUUID);
+    if (row.status === "success" || row.videoURL || row.imageURL) return row;
+    if (row.status === "error") throw new Error(String(row.error || "runware_falhou"));
+  }
+  throw new Error("runware_timeout");
+}
+
+async function finishRemoteJob(job: Job, deps: Deps, user: User | null, ready: RunwareAck, downloaded?: { bytes: Buffer; contentType: string; url: string; cost: number | null }): Promise<AppResponse> {
+  const result = downloaded ?? await mediaFromRunware(job, ready);
+  if (typeof result.cost === "number") job.cost_usd = result.cost;
+  job.stage = "saving";
+  job.progress = 95;
+  job.updated_at = deps.now().toISOString();
+  await deps.store.saveJob(job);
+  const assetId = newId();
+  const name = objectName(deps.config.mediaPrefix, job.user_id, job.kind, assetId, extOf(result.contentType, result.url));
+  await deps.saveMedia(name, result.bytes, result.contentType);
+  const asset: Asset = {
+    id: assetId,
+    user_id: job.user_id,
+    created_at: deps.now().toISOString(),
+    object_name: name,
+    content_type: result.contentType,
+    job_id: job.id,
+    kind: job.kind,
+    workflow: job.workflow,
+    prompt: job.prompt,
+    mode: job.mode,
+  };
+  await deps.store.saveAsset(asset);
+  await finishShotJob(deps, job.id, assetId, job.kind, null);
+  job.status = "done";
+  job.stage = "done";
+  job.progress = 100;
+  job.asset_id = assetId;
+  job.error = null;
+  job.tokens_state = "spent";
+  job.updated_at = deps.now().toISOString();
+  await deps.store.saveJob(job);
+  if (user) {
+    try {
+      await notify(deps.mailer, { kind: "job_ready", to: user.email, jobId: job.id, link: `${deps.config.publicAppUrl}/jobs/${job.id}` });
+    } catch {
+      // O arquivo já está no bucket.
+    }
+  }
+  return json(200, { ok: true, asset_id: assetId });
+}
+
+async function runwareHook(req: AppRequest, deps: Deps): Promise<AppResponse> {
+  if (!runwareHookOk(req.query.get("token") || "", deps.config.sessionSecret)) return json(401, { error: "nao_autorizado" });
+  const body = req.body && typeof req.body === "object" ? req.body as { data?: RunwareAck[]; errors?: { taskUUID?: string; message?: string }[] } : {};
+  const row = body.data?.[0];
+  const failed = body.errors?.[0];
+  const taskUUID = row?.taskUUID || failed?.taskUUID || "";
+  const jobId = req.query.get("job") || "";
+  const job = (jobId ? await deps.store.findJob(jobId) : null) ?? (taskUUID ? await deps.store.findJobByRemoteTask(taskUUID) : null);
+  if (!job || job.status === "done" || job.status === "error") return json(200, { ok: true });
+  if (failed && !row?.videoURL && !row?.imageURL) {
+    const user = await deps.store.findUserById(job.user_id);
+    return failJob(job, deps, failed.message || "runware_falhou", true, user);
+  }
+  const url = row?.videoURL || row?.imageURL;
+  if (!url) return json(200, { ok: true, waiting: true });
+  job.remote_task_id = job.remote_task_id || taskUUID;
+  job.remote_result_url = url;
+  job.remote_cost = typeof row?.cost === "number" ? row.cost : null;
+  job.updated_at = deps.now().toISOString();
+  await deps.store.saveJob(job);
+  await deps.enqueue(job.id);
+  return json(200, { ok: true });
 }
 
 async function runMontage(job: Job, deps: Deps): Promise<AppResponse> {
@@ -1146,7 +1239,7 @@ async function openSession(user: User, req: AppRequest, deps: Deps): Promise<App
   const token = signSession({ sid: session.id, exp }, deps.config.sessionSecret);
   return {
     status: 200,
-    body: { id: user.id, email: user.email, token_balance: user.token_balance ?? 0 },
+    body: { id: user.id, email: user.email, token_balance: user.token_balance ?? 0, plan: user.plan || null },
     headers: { "set-cookie": sessionCookie(token, req, deps, 14 * 24 * 60 * 60) },
   };
 }
@@ -1156,7 +1249,7 @@ async function currentUser(req: AppRequest, deps: Deps): Promise<User | null> {
   if (!session) return null;
   const user = await deps.store.findUserById(session.user_id);
   if (!user || user.deleted_at) return null;
-  return user;
+  return prepareUser(user, deps);
 }
 
 async function currentSession(req: AppRequest, deps: Deps) {

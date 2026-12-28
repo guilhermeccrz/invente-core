@@ -1,24 +1,50 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { findRunwareModel, frameSize } from "./aggregators.js";
 import type { Job } from "./store.js";
 
 export type RunwareMedia = { bytes: Buffer; contentType: string; url: string; cost: number | null };
+export type RunwareAck = { taskUUID: string; status?: string; imageURL?: string; videoURL?: string; cost?: number; error?: string };
 
 type RunwareDeps = {
   key: string;
   loadAsset: (assetId: string) => Promise<{ bytes: Buffer; contentType: string }>;
+  webhookUrl?: string;
 };
 
+export function runwareHookToken(secret: string): string {
+  return createHmac("sha256", secret || "runware").update("runware-hook").digest("base64url");
+}
+
+export function runwareHookOk(token: string, secret: string): boolean {
+  const expected = runwareHookToken(secret);
+  const left = Buffer.from(token);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 export async function runRunware(job: Job, deps: RunwareDeps): Promise<RunwareMedia> {
+  const submitted = await submitRunware(job, deps);
+  const ready = job.kind === "video" || submitted.status === "processing"
+    ? await pollRunware(deps.key, submitted.taskUUID, job.kind === "video" ? 15 * 60_000 : 120_000)
+    : submitted;
+  return mediaFromRunware(job, ready);
+}
+
+export async function submitRunware(job: Job, deps: RunwareDeps): Promise<RunwareAck> {
   if (!deps.key) throw new Error("runware_sem_chave");
   const model = findRunwareModel(job.workflow);
   if (!model) throw new Error("workflow_invalido");
-  const taskUUID = randomUUID();
+  const taskUUID = job.remote_task_id || randomUUID();
   const payload = await buildTask(job, model.id, taskUUID, deps);
   const submitted = await postRunware(deps.key, [payload]);
-  const ready = job.kind === "video" || submitted.status === "processing"
-    ? await pollRunware(deps.key, taskUUID, job.kind === "video" ? 15 * 60_000 : 120_000)
-    : submitted;
+  return { ...submitted, taskUUID };
+}
+
+export async function pollRunwareOnce(key: string, taskUUID: string): Promise<RunwareAck> {
+  return postRunware(key, [{ taskType: "getResponse", taskUUID }]);
+}
+
+export async function mediaFromRunware(job: Job, ready: RunwareAck): Promise<RunwareMedia> {
   const url = job.kind === "video" ? ready.videoURL : ready.imageURL;
   if (!url) throw new Error(ready.error || "runware_sem_arquivo");
   const file = await fetch(url);
@@ -64,6 +90,7 @@ async function buildTask(job: Job, modelId: string, taskUUID: string, deps: Runw
     outputFormat: job.output_format || model.default_format,
     seed: job.seed,
   };
+  if (model.kind === "video" && deps.webhookUrl) task.webhookURL = deps.webhookUrl;
   if (model.kind === "video") {
     task.duration = job.duration_seconds || model.default_seconds || 5;
     if (resolution) task.resolution = resolution;
@@ -107,28 +134,49 @@ async function dataUri(deps: RunwareDeps, assetId: string): Promise<string> {
   return `data:${asset.contentType};base64,${asset.bytes.toString("base64")}`;
 }
 
-async function postRunware(key: string, body: unknown): Promise<Record<string, unknown> & { status?: string; imageURL?: string; videoURL?: string; cost?: number; error?: string }> {
-  const response = await fetch("https://api.runware.ai/v1", {
-    method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const json = await response.json() as { data?: Record<string, unknown>[]; errors?: { message?: string }[] };
-  if (!response.ok || json.errors?.length) throw new Error(json.errors?.[0]?.message || "runware_rejeitou");
-  const row = json.data?.[0];
-  if (!row) throw new Error("runware_sem_resposta");
-  return row;
+export async function postRunware(key: string, body: unknown): Promise<RunwareAck> {
+  let wait = 1000;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const response = await fetch("https://api.runware.ai/v1", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = await response.json() as { data?: Record<string, unknown>[]; errors?: { message?: string; retryAfter?: number }[]; retryAfter?: number };
+    const retryAfter = retrySeconds(response, json);
+    if ((response.status === 429 || response.status === 503 || response.status === 504) && attempt < 5) {
+      await sleep((retryAfter ?? wait / 1000) * 1000);
+      wait = Math.min(16_000, wait * 2);
+      continue;
+    }
+    if (!response.ok || json.errors?.length) throw new Error(json.errors?.[0]?.message || "runware_rejeitou");
+    const row = json.data?.[0];
+    if (!row) throw new Error("runware_sem_resposta");
+    return row as RunwareAck;
+  }
+  throw new Error("runware_limite");
 }
 
-async function pollRunware(key: string, taskUUID: string, timeoutMs: number): Promise<Record<string, unknown> & { imageURL?: string; videoURL?: string; cost?: number; error?: string }> {
+async function pollRunware(key: string, taskUUID: string, timeoutMs: number): Promise<RunwareAck> {
   const started = Date.now();
   let wait = 2000;
   while (Date.now() - started < timeoutMs) {
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    await sleep(wait);
     wait = Math.min(8000, wait + 1000);
-    const row = await postRunware(key, [{ taskType: "getResponse", taskUUID }]);
+    const row = await pollRunwareOnce(key, taskUUID);
     if (row.status === "success" || row.imageURL || row.videoURL) return row;
     if (row.status === "error") throw new Error(String(row.error || "runware_falhou"));
   }
   throw new Error("runware_timeout");
+}
+
+function retrySeconds(response: Response, json: { retryAfter?: number; errors?: { retryAfter?: number }[] }): number | null {
+  const header = Number(response.headers.get("retry-after"));
+  if (Number.isFinite(header) && header > 0) return header;
+  const field = json.retryAfter ?? json.errors?.[0]?.retryAfter;
+  return typeof field === "number" && field > 0 ? field : null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

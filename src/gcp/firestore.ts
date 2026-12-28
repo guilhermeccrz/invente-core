@@ -14,6 +14,7 @@ export function firestoreStore(projectId: string): Store {
   const projects = db.collection("projects");
   const shots = db.collection("shots");
   const platform = db.collection("platform");
+  const billingEvents = db.collection("billing_events");
   const tokenCollection = (kind: TokenKind) => db.collection(kind);
   return {
     async findUserByEmail(email) {
@@ -25,6 +26,10 @@ export function firestoreStore(projectId: string): Store {
     },
     async findUserByGoogleSub(sub) {
       const snap = await users.where("google_sub", "==", sub).limit(1).get();
+      return snap.empty ? null : (snap.docs[0].data() as User);
+    },
+    async findUserByStripeCustomer(customerId) {
+      const snap = await users.where("stripe_customer_id", "==", customerId).limit(1).get();
       return snap.empty ? null : (snap.docs[0].data() as User);
     },
     async saveUser(user) {
@@ -76,6 +81,16 @@ export function firestoreStore(projectId: string): Store {
     async findJob(id) {
       return readDoc<Job>(jobs, id);
     },
+    async findJobByRemoteTask(taskUUID) {
+      const snap = await jobs.where("remote_task_id", "==", taskUUID).limit(1).get();
+      return snap.empty ? null : (snap.docs[0].data() as Job);
+    },
+    async hasBillingEvent(id) {
+      return (await billingEvents.doc(id).get()).exists;
+    },
+    async saveBillingEvent(id) {
+      await billingEvents.doc(id).set({ id, created_at: new Date().toISOString() });
+    },
     async listJobs(userId) {
       const snap = await jobs.where("user_id", "==", userId).orderBy("created_at", "desc").limit(80).get();
       return snap.docs.map((doc) => doc.data() as Job);
@@ -115,7 +130,8 @@ export function firestoreStore(projectId: string): Store {
         const balance = user.token_balance ?? 0;
         if (input.delta < 0 && balance + input.delta < 0) return { error: "insuficiente" as const };
         const next = balance + input.delta;
-        tx.set(ref, { ...user, token_balance: next }, { merge: true });
+        const cycle = input.delta < 0 ? Math.max(0, (user.cycle_credits ?? 0) + input.delta) : user.cycle_credits;
+        tx.set(ref, { ...user, token_balance: next, cycle_credits: cycle }, { merge: true });
         const entryId = randomBytes(16).toString("hex");
         tx.set(ledger.doc(entryId), {
           id: entryId,

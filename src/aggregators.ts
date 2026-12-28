@@ -2,6 +2,12 @@ import type { CatalogItem, MediaKind } from "./catalog.js";
 import type { ModelSettings } from "./workflow.js";
 
 export const MARKUP = 3;
+
+export function markupFor(model: { id: string; kind: string }): number {
+  if (model.kind === "image") return 4;
+  if (model.id === "seedance-2-6-flash" || model.id === "minimax-h3-max" || model.id === "pixverse-7" || model.id === "muse-video-2") return 2.1;
+  return 1.7;
+}
 export const PRICE_TTL_MS = 15 * 60 * 1000;
 
 export type ProviderId = "runware" | "pod";
@@ -500,8 +506,8 @@ export function specOf(model: ModelOption): CatalogItem {
   };
 }
 
-export function tokensForCost(costUsd: number, tokenUsd: number): number {
-  return Math.max(1, Math.ceil((costUsd * MARKUP) / tokenUsd - 1e-9));
+export function tokensForCost(costUsd: number, tokenUsd: number, markup = MARKUP): number {
+  return Math.max(1, Math.ceil((costUsd * markup) / tokenUsd - 1e-9));
 }
 
 export function generationCost(model: ModelOption, price: PriceQuote, input: { seconds?: number | null; resolution?: string | null; audio?: boolean | null }): number {

@@ -8,9 +8,9 @@ export const DEFAULT_POD_USD_PER_HOUR = 0.7;
 /**
  * Preço de lista de um token, em USD.
  * Leonardo cobra cerca de US$ 0,0010 a US$ 0,0014 no plano mensal.
- * O nosso fica em US$ 0,001 até existir checkout. Troca com TOKEN_USD.
+ * O crédito de lista vale US$ 0,01. Troca com TOKEN_USD.
  */
-export const DEFAULT_TOKEN_USD = 0.001;
+export const DEFAULT_TOKEN_USD = 0.01;
 
 /** O varejo não fica abaixo de custo × margem. Cobre a mistura de pod frio e quente. */
 export const DEFAULT_MARGIN = 1.5;

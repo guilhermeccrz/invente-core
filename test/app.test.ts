@@ -208,6 +208,7 @@ test("worker sem pod nao tenta de novo", async () => {
     email_verified: true,
     created_at: now.toISOString(),
     token_balance: 10,
+    credit_unit: "usd_cent",
   });
   await deps.store.saveJob({
     id: "job12345job12345",
@@ -263,6 +264,7 @@ test("modo auto cobra a media e saldo curto nao entra na fila", async () => {
     email_verified: true,
     created_at: now.toISOString(),
     token_balance: imageAuto,
+    credit_unit: "usd_cent",
   });
   await deps.store.savePod({
     id: "a6000-sp-1",
@@ -382,6 +384,7 @@ test("apagar vai para a lixeira e some depois de dois dias", async () => {
     email_verified: true,
     created_at: "2026-11-16T00:00:00.000Z",
     token_balance: 0,
+    credit_unit: "usd_cent",
   });
   await deps.store.saveSession({ id: "sess1234sess1234", user_id: userId, expires_at: "2027-01-01T00:00:00.000Z" });
   const cookies = { invente_session: signSession({ sid: "sess1234sess1234", exp: Date.parse("2027-01-01T00:00:00.000Z") }, "teste-sessao-secreta") };
@@ -505,6 +508,7 @@ test("flux sem foto entra na mesma maquina e nao vira outro modelo na lista", as
     email_verified: true,
     created_at: now.toISOString(),
     token_balance: 10000,
+    credit_unit: "usd_cent",
   });
   await deps.store.savePod({
     id: "a6000-sp-1",
@@ -613,6 +617,7 @@ test("o worker usa o pod saudavel e espera quando todos estao fora", async () =>
     email_verified: true,
     created_at: now.toISOString(),
     token_balance: 20,
+    credit_unit: "usd_cent",
   });
   await deps.store.saveJob({
     id: "jobsaudavel12345",
