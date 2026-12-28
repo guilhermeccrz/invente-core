@@ -162,11 +162,14 @@ export function openApiSpec(publicApiUrl: string) {
       "/v1/gallery": {
         get: {
           tags: ["jobs"],
-          summary: "Galeria da conta. A URL assinada vale 15 minutos.",
+          summary: "Galeria da conta, em páginas. A URL assinada vale 15 minutos. O arquivo em /v1/media fica em cache pelo id.",
           security: [{ cookie: [] }],
           parameters: [
             { name: "kind", in: "query", schema: { type: "string", enum: ["image", "video"] } },
             { name: "archived", in: "query", schema: { type: "string", enum: ["1"] }, description: "Lista só o que foi arquivado. Fora da vitrine da comunidade." },
+            { name: "limit", in: "query", schema: { type: "integer" }, description: "Tamanho da página, até 48." },
+            { name: "cursor", in: "query", schema: { type: "string" }, description: "Id do último item da página anterior." },
+            { name: "folder", in: "query", schema: { type: "string" }, description: "Nome da pasta, ou __none para itens sem pasta." },
           ],
           responses: { "200": { description: "Itens da galeria" }, "401": { description: "Sem sessão" } },
         },

@@ -330,6 +330,7 @@ test("referencia fica no bucket do usuario e so ele le", async () => {
   const media = await handle({ method: "GET", path: body.media_path, query: new URLSearchParams(), headers: {}, body: undefined, cookies }, deps);
   assert.equal(media.status, 200);
   assert.equal(Buffer.isBuffer(media.raw) ? media.raw.length : 0, png.length);
+  assert.match(String(media.headers["cache-control"] || ""), /immutable/);
   const stranger = await handle({ method: "GET", path: body.media_path, query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(stranger.status, 401);
   const local = await handle({
@@ -702,6 +703,19 @@ test("a galeria guarda tag e move varias imagens de pasta", async () => {
   assert.deepEqual(first?.tags, ["barco", "amanhecer"]);
   assert.equal(first?.folder, "Campanha");
   assert.match(first?.prompt || "", /barco vermelho/);
+  const page = await handle({ method: "GET", path: "/v1/gallery", query: new URLSearchParams("limit=1"), headers: {}, body: undefined, cookies }, deps);
+  const pageBody = page.body as { items: { id: string }[]; next_cursor: string | null; folders: string[]; total: number };
+  assert.equal(pageBody.items.length, 1);
+  assert.equal(pageBody.total, 2);
+  assert.equal(pageBody.next_cursor, pageBody.items[0].id);
+  assert.deepEqual(pageBody.folders, ["Campanha"]);
+  const next = await handle({ method: "GET", path: "/v1/gallery", query: new URLSearchParams(`limit=1&cursor=${pageBody.next_cursor}`), headers: {}, body: undefined, cookies }, deps);
+  const nextBody = next.body as { items: { id: string }[]; next_cursor: string | null };
+  assert.equal(nextBody.items.length, 1);
+  assert.notEqual(nextBody.items[0].id, pageBody.items[0].id);
+  assert.equal(nextBody.next_cursor, null);
+  const folderPage = await handle({ method: "GET", path: "/v1/gallery", query: new URLSearchParams("folder=Campanha"), headers: {}, body: undefined, cookies }, deps);
+  assert.equal((folderPage.body as { items: unknown[] }).items.length, 2);
 });
 
 test("arquivar tira a imagem da galeria ativa e da vitrine da comunidade", async () => {

@@ -326,7 +326,7 @@ export function memoryStore(): Store {
       return assets.find((asset) => asset.id === id) ?? null;
     },
     async listAssets(userId) {
-      return assets.filter((asset) => asset.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 120);
+      return assets.filter((asset) => asset.user_id === userId).sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 400);
     },
     async listRecentImages(limit) {
       return assets.filter(isCommunityAsset).sort(compareCommunity).slice(0, limit);

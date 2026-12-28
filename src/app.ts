@@ -973,7 +973,7 @@ async function readCommunityImage(deps: Deps, id: string): Promise<AppResponse> 
   const bytes = await deps.loadMedia(asset.object_name);
   return {
     status: 200,
-    headers: { "content-type": asset.content_type || "image/png", "cache-control": "public, max-age=300" },
+    headers: { "content-type": asset.content_type || "image/png", "cache-control": "private, max-age=604800, immutable" },
     raw: bytes,
   };
 }
@@ -984,6 +984,11 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const kind = req.query.get("kind");
   const trash = req.query.get("trash") === "1";
   const archived = req.query.get("archived") === "1";
+  const folder = (req.query.get("folder") || "").trim();
+  const reference = req.query.get("reference") || "";
+  const cursor = (req.query.get("cursor") || "").trim();
+  const limitRaw = Number(req.query.get("limit") || "24");
+  const limit = Number.isFinite(limitRaw) ? Math.min(48, Math.max(1, Math.floor(limitRaw))) : 24;
   const now = deps.now().getTime();
   const assets = await deps.store.listAssets(user.id);
   for (const asset of assets) {
@@ -998,8 +1003,20 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
     if (archived) return Boolean(asset.archived_at);
     return !asset.archived_at;
   }).filter((asset) => !kind || asset.kind === kind);
+  const hidden = new Set(["ultimo_quadro"]);
+  const listed = visible.filter((asset) => !hidden.has(String(asset.workflow || "")));
+  const folders = [...new Set(listed.filter((asset) => !asset.deleted_at && !asset.archived_at && asset.folder).map((asset) => String(asset.folder)))].sort((left, right) => left.localeCompare(right, "pt-BR"));
+  const filtered = listed.filter((asset) => {
+    if (reference === "1" && asset.workflow !== "referencia") return false;
+    if (reference === "0" && asset.workflow === "referencia") return false;
+    if (folder === "__none") return !asset.folder;
+    if (folder && asset.folder !== folder) return false;
+    return true;
+  });
+  const start = cursor ? filtered.findIndex((asset) => asset.id === cursor) + 1 : 0;
+  const page = filtered.slice(Math.max(0, start), Math.max(0, start) + limit);
   const items = [];
-  for (const asset of visible) {
+  for (const asset of page) {
     let resultUrl: string | undefined;
     try {
       resultUrl = await deps.signMedia(asset.object_name);
@@ -1025,9 +1042,8 @@ async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
       last_frame_path: asset.last_frame_asset_id ? `/v1/media/${asset.last_frame_asset_id}` : null,
     });
   }
-  const hidden = new Set(["ultimo_quadro"]);
-  const shown = items.filter((item) => !hidden.has(String(item.workflow || "")));
-  return json(200, { items: shown });
+  const next = start + page.length < filtered.length ? page[page.length - 1]?.id || null : null;
+  return json(200, { items, folders, next_cursor: next, total: filtered.length });
 }
 
 async function deleteGalleryItem(req: AppRequest, deps: Deps, id: string): Promise<AppResponse> {
@@ -1340,7 +1356,7 @@ async function readMedia(req: AppRequest, deps: Deps, id: string): Promise<AppRe
   const bytes = await deps.loadMedia(asset.object_name);
   return {
     status: 200,
-    headers: { "content-type": asset.content_type || "application/octet-stream", "cache-control": "private, max-age=60" },
+    headers: { "content-type": asset.content_type || "application/octet-stream", "cache-control": "private, max-age=604800, immutable" },
     raw: bytes,
   };
 }

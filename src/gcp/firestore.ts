@@ -102,7 +102,7 @@ export function firestoreStore(projectId: string): Store {
       return readDoc<Asset>(assets, id);
     },
     async listAssets(userId) {
-      const snap = await assets.where("user_id", "==", userId).orderBy("created_at", "desc").limit(120).get();
+      const snap = await assets.where("user_id", "==", userId).orderBy("created_at", "desc").limit(400).get();
       return snap.docs.map((doc) => doc.data() as Asset);
     },
     async listRecentImages(limit) {
