@@ -85,6 +85,7 @@ export async function handle(req: AppRequest, deps: Deps): Promise<AppResponse> 
   } catch (error) {
     if (error instanceof EmailNotConfigured) return json(503, { error: "email_not_configured" }, cors);
     if (error instanceof Error && error.message === "senha curta") return json(400, { error: "senha_curta" }, cors);
+    console.error(error instanceof Error ? error.message : error);
     return json(500, { error: "erro_interno" }, cors);
   }
 }
