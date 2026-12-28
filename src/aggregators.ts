@@ -87,6 +87,8 @@ const ASPECTS = [
   { id: "21:9", label: "21:9" },
 ];
 
+const RUNWAY_ASPECTS = ASPECTS.filter((item) => item.id !== "21:9");
+
 function imageModel(partial: Partial<ModelOption> & Pick<ModelOption, "id" | "label" | "slug" | "remote" | "reference_images" | "fallback">): ModelOption {
   return {
     kind: "image",
@@ -340,7 +342,7 @@ export const RUNWARE_MODELS: ModelOption[] = [
     default_seconds: 5,
     resolutions: ["480p", "768p"],
     default_resolution: "768p",
-    modes: ["balanced", "creative", "precise"],
+    modes: ["balanced", "quality"],
     default_mode: "balanced",
     badges: ["NEW"],
     fallback: quote(0.4, "second", "768p", 5, "$0.08 por segundo"),
@@ -399,6 +401,8 @@ export const RUNWARE_MODELS: ModelOption[] = [
     reference_videos: 0,
     seconds: [5, 8, 10],
     default_seconds: 5,
+    aspects: RUNWAY_ASPECTS,
+    default_aspect: "16:9",
     fallback: quote(0.6, "second", "720p", 5, "$0.12 por segundo"),
   }),
   videoModel({
@@ -414,8 +418,6 @@ export const RUNWARE_MODELS: ModelOption[] = [
     reference_videos: 3,
     seconds: [4, 5, 8, 10, 15, 20, 30],
     default_seconds: 5,
-    resolutions: ["720p"],
-    default_resolution: "720p",
     badges: ["NEW"],
     fallback: quote(0.4, "second", "720p", 5, "$0.08 por segundo"),
   }),
@@ -630,7 +632,18 @@ export function roundMoney(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
-export function frameSize(aspect: string | null | undefined, resolution: string | null | undefined): { width: number; height: number } {
+export function frameSize(aspect: string | null | undefined, resolution: string | null | undefined, modelId?: string): { width: number; height: number } {
+  const ratio = aspect || "16:9";
+  if (modelId === "runway-gen-4-5") {
+    const runway: Record<string, [number, number]> = { "16:9": [1280, 720], "9:16": [720, 1280], "1:1": [960, 960], "4:3": [1104, 832], "3:4": [832, 1104] };
+    const pair = runway[ratio] || runway["16:9"];
+    return { width: pair[0], height: pair[1] };
+  }
+  if (modelId === "muse-video-2") {
+    const muse: Record<string, [number, number]> = { "16:9": [1280, 720], "9:16": [720, 1280], "1:1": [720, 720], "4:3": [960, 720], "3:4": [720, 960], "21:9": [1680, 720] };
+    const pair = muse[ratio] || muse["16:9"];
+    return { width: pair[0], height: pair[1] };
+  }
   const tier = (resolution || "720p").toLowerCase();
   const table: Record<string, Record<string, [number, number]>> = {
     "480p": { "16:9": [848, 480], "9:16": [480, 848], "1:1": [640, 640], "4:3": [720, 544], "3:4": [544, 720], "21:9": [976, 416] },
@@ -641,6 +654,6 @@ export function frameSize(aspect: string | null | undefined, resolution: string 
     "2k": { "16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [2048, 2048], "4:3": [2048, 1536], "3:4": [1536, 2048], "21:9": [2048, 864] },
   };
   const key = tier === "1.5k" || tier === "1k" ? "1k" : tier === "2k" || tier === "2.5k" || tier === "3k" ? "2k" : tier;
-  const pair = (table[key] || table["720p"])[aspect || "16:9"] || [1280, 720];
+  const pair = (table[key] || table["720p"])[ratio] || [1280, 720];
   return { width: pair[0], height: pair[1] };
 }

@@ -54,6 +54,28 @@ export async function mediaFromRunware(job: Job, ready: RunwareAck): Promise<Run
   return { bytes, contentType, url, cost: typeof ready.cost === "number" ? ready.cost : null };
 }
 
+const SEED_MAX: Record<string, number> = {
+  "ideogram-4-6": 2147483647,
+  "flux-3-klein": Number.MAX_SAFE_INTEGER,
+  "nano-banana-2-1": 2147483647,
+  "seedance-2-6": 2147483647,
+  "seedance-2-6-flash": 2147483647,
+  "minimax-h3-max": 4294967295,
+  "veo-3-1": 4294967295,
+  "runway-gen-4-5": 4294967295,
+};
+
+export async function buildRunwareTask(job: Job, modelId: string, taskUUID: string, deps: RunwareDeps): Promise<Record<string, unknown>> {
+  return buildTask(job, modelId, taskUUID, deps);
+}
+
+function runwareSeed(modelId: string, seed: number): number | null {
+  const max = SEED_MAX[modelId];
+  if (!max) return null;
+  const value = Math.max(0, Math.floor(seed));
+  return Math.min(value, max);
+}
+
 async function buildTask(job: Job, modelId: string, taskUUID: string, deps: RunwareDeps): Promise<Record<string, unknown>> {
   const model = findRunwareModel(modelId);
   if (!model) throw new Error("workflow_invalido");
@@ -79,7 +101,8 @@ async function buildTask(job: Job, modelId: string, taskUUID: string, deps: Runw
   }
   const resolution = job.resolution || model.default_resolution;
   const aspect = job.aspect_ratio || model.default_aspect || "16:9";
-  const size = frameSize(aspect, resolution);
+  const size = frameSize(aspect, resolution, model.id);
+  const seed = runwareSeed(model.id, job.seed);
   const task: Record<string, unknown> = {
     taskType: model.kind === "video" ? "videoInference" : "imageInference",
     taskUUID,
@@ -88,17 +111,17 @@ async function buildTask(job: Job, modelId: string, taskUUID: string, deps: Runw
     includeCost: true,
     deliveryMethod: model.kind === "video" ? "async" : "sync",
     outputFormat: job.output_format || model.default_format,
-    seed: job.seed,
   };
+  if (seed != null) task.seed = seed;
   if (model.kind === "video" && deps.webhookUrl) task.webhookURL = deps.webhookUrl;
   if (model.kind === "video") {
     task.duration = job.duration_seconds || model.default_seconds || 5;
-    if (resolution) task.resolution = resolution;
-    else {
-      task.width = job.width || size.width;
-      task.height = job.height || size.height;
+    if (model.resolutions?.length && resolution) task.resolution = resolution;
+    else if (!(model.id === "muse-video-2" && videos.length)) {
+      task.width = size.width;
+      task.height = size.height;
     }
-  } else if (resolution) {
+  } else if (model.resolutions?.length && resolution) {
     task.resolution = resolution;
   } else {
     task.width = job.width || size.width;
@@ -106,7 +129,7 @@ async function buildTask(job: Job, modelId: string, taskUUID: string, deps: Runw
   }
   if (Object.keys(inputs).length) task.inputs = inputs;
   const settings: Record<string, unknown> = {};
-  if (model.audio) settings.audio = job.audio ?? model.default_audio ?? true;
+  if (model.audio && model.id !== "veo-3-1") settings.audio = job.audio ?? model.default_audio ?? true;
   if (model.id.startsWith("seedance") && job.render_mode) settings.bitrateMode = job.render_mode;
   if (model.id === "kling-4-5" && job.render_mode) settings.promptMode = job.render_mode;
   if (model.id === "kling-4-0" && job.render_mode) settings.dynamicRange = job.render_mode;
