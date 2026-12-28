@@ -46,8 +46,16 @@ test("flux 3.1 image nao manda seed", async () => {
   const task = await buildRunwareTask(job(), "flux-3-1-image", "11111111-1111-4111-8111-111111111111", deps);
   assert.equal(task.model, "bfl:flux@3.1-image");
   assert.equal("seed" in task, false);
-  assert.equal(task.resolution, "1K");
+  assert.equal("resolution" in task, false);
+  assert.equal(task.width, 1008);
+  assert.equal(task.height, 1008);
   assert.deepEqual(task.settings, { mode: "quality" });
+});
+
+test("flux 3.1 image usa a proporcao escolhida", async () => {
+  const task = await buildRunwareTask(job({ aspect_ratio: "16:9", resolution: "1K" }), "flux-3-1-image", "11111111-1111-4111-8111-111111111111", deps);
+  assert.equal("resolution" in task, false);
+  assert.equal(Number(task.width) > Number(task.height), true);
 });
 
 test("ideogram aceita seed e corta o valor no teto do modelo", async () => {
@@ -133,11 +141,8 @@ test("cada modelo so recebe seed quando o schema aceita", async () => {
       aspect_ratio: model.default_aspect || null,
     }), model.id, "11111111-1111-4111-8111-111111111111", deps);
     assert.equal("seed" in task, !withoutSeed.has(model.id), model.id);
-    if (model.resolutions?.length) assert.equal(task.resolution, model.default_resolution, model.id);
-    else {
-      assert.equal("resolution" in task, false, model.id);
-      assert.equal(typeof task.width, "number", model.id);
-      assert.equal(typeof task.height, "number", model.id);
-    }
+    assert.equal("resolution" in task, false, model.id);
+    assert.equal(typeof task.width, "number", model.id);
+    assert.equal(typeof task.height, "number", model.id);
   }
 });

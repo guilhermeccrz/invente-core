@@ -632,8 +632,44 @@ export function roundMoney(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
+const LISTED_IMAGE_SIZES: Record<string, Record<string, Record<string, [number, number]>>> = {
+  "nano-banana-3": {
+    "1k": { "1:1": [1024, 1024], "16:9": [1344, 756], "9:16": [756, 1344], "4:3": [1152, 864], "3:4": [864, 1152], "21:9": [1493, 640] },
+    "2k": { "1:1": [2048, 2048], "16:9": [2720, 1530], "9:16": [1530, 2720], "4:3": [2336, 1752], "3:4": [1752, 2336], "21:9": [3061, 1312] },
+    "4k": { "1:1": [4096, 4096], "16:9": [5440, 3060], "9:16": [3060, 5440], "4:3": [4672, 3504], "3:4": [3504, 4672], "21:9": [6122, 2624] },
+    "8k": { "1:1": [8192, 8192], "16:9": [10880, 6120], "9:16": [6120, 10880], "4:3": [9344, 7008], "3:4": [7008, 9344], "21:9": [12244, 5248] },
+  },
+  "nano-banana-2-1": {
+    "1k": { "1:1": [1024, 1024], "16:9": [1376, 768], "9:16": [768, 1376], "4:3": [1200, 896], "3:4": [896, 1200], "21:9": [1584, 672] },
+    "2k": { "1:1": [2048, 2048], "16:9": [2752, 1536], "9:16": [1536, 2752], "4:3": [2400, 1792], "3:4": [1792, 2400], "21:9": [3168, 1344] },
+    "4k": { "1:1": [4096, 4096], "16:9": [5504, 3072], "9:16": [3072, 5504], "4:3": [4800, 3584], "3:4": [3584, 4800], "21:9": [6336, 2688] },
+  },
+  "kling-image-4": {
+    "1k": { "1:1": [1024, 1024], "16:9": [1360, 768], "9:16": [768, 1360], "4:3": [1168, 880], "3:4": [880, 1168], "21:9": [1568, 663] },
+    "2k": { "1:1": [2048, 2048], "16:9": [2720, 1536], "9:16": [1536, 2720], "4:3": [2336, 1760], "3:4": [1760, 2336], "21:9": [3136, 1326] },
+    "4k": { "1:1": [4096, 4096], "16:9": [5440, 3072], "9:16": [3072, 5440], "4:3": [4672, 3520], "3:4": [3520, 4672], "21:9": [6272, 2651] },
+    "8k": { "1:1": [8192, 8192], "16:9": [10880, 6144], "9:16": [6144, 10880], "4:3": [9344, 7040], "3:4": [7040, 9344], "21:9": [12544, 5302] },
+  },
+};
+
+function evenSize(value: number): number {
+  return Math.max(16, Math.round(value / 16) * 16);
+}
+
+function imageFrame(aspect: string, resolution: string | null | undefined, modelId?: string): { width: number; height: number } {
+  const tier = (resolution || "1K").toLowerCase();
+  const listed = modelId ? LISTED_IMAGE_SIZES[modelId]?.[tier]?.[aspect] : undefined;
+  if (listed) return { width: listed[0], height: listed[1] };
+  const megapixels: Record<string, number> = { "1k": 1, "1.5k": 2, "2k": 4, "2.5k": 8, "3k": 9, "3.5k": 12, "4k": 16, "8k": 64 };
+  const area = (megapixels[tier] || 1) * 1_000_000;
+  const [rawW, rawH] = aspect.split(":").map((part) => Number(part));
+  const ratio = rawW > 0 && rawH > 0 ? rawW / rawH : 1;
+  return { width: evenSize(Math.sqrt(area * ratio)), height: evenSize(Math.sqrt(area / ratio)) };
+}
+
 export function frameSize(aspect: string | null | undefined, resolution: string | null | undefined, modelId?: string): { width: number; height: number } {
-  const ratio = aspect || "16:9";
+  const model = modelId ? findRunwareModel(modelId) : null;
+  const ratio = aspect || (model?.kind === "image" ? "1:1" : "16:9");
   if (modelId === "runway-gen-4-5") {
     const runway: Record<string, [number, number]> = { "16:9": [1280, 720], "9:16": [720, 1280], "1:1": [960, 960], "4:3": [1104, 832], "3:4": [832, 1104] };
     const pair = runway[ratio] || runway["16:9"];
@@ -644,16 +680,16 @@ export function frameSize(aspect: string | null | undefined, resolution: string 
     const pair = muse[ratio] || muse["16:9"];
     return { width: pair[0], height: pair[1] };
   }
+  if (model?.kind === "image") return imageFrame(ratio, resolution || model.default_resolution, modelId);
   const tier = (resolution || "720p").toLowerCase();
   const table: Record<string, Record<string, [number, number]>> = {
     "480p": { "16:9": [848, 480], "9:16": [480, 848], "1:1": [640, 640], "4:3": [720, 544], "3:4": [544, 720], "21:9": [976, 416] },
     "720p": { "16:9": [1280, 720], "9:16": [720, 1280], "1:1": [960, 960], "4:3": [960, 720], "3:4": [720, 960], "21:9": [1680, 720] },
     "768p": { "16:9": [1344, 768], "9:16": [768, 1344], "1:1": [768, 768], "4:3": [1024, 768], "3:4": [768, 1024], "21:9": [1792, 768] },
     "1080p": { "16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [1080, 1080], "4:3": [1440, 1080], "3:4": [1080, 1440], "21:9": [2520, 1080] },
-    "1k": { "16:9": [1344, 768], "9:16": [768, 1344], "1:1": [1024, 1024], "4:3": [1152, 864], "3:4": [864, 1152], "21:9": [1536, 640] },
-    "2k": { "16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [2048, 2048], "4:3": [2048, 1536], "3:4": [1536, 2048], "21:9": [2048, 864] },
+    "2k": { "16:9": [2560, 1440], "9:16": [1440, 2560], "1:1": [1440, 1440], "4:3": [1920, 1440], "3:4": [1440, 1920], "21:9": [3360, 1440] },
+    "4k": { "16:9": [3840, 2160], "9:16": [2160, 3840], "1:1": [2160, 2160], "4:3": [2880, 2160], "3:4": [2160, 2880], "21:9": [5040, 2160] },
   };
-  const key = tier === "1.5k" || tier === "1k" ? "1k" : tier === "2k" || tier === "2.5k" || tier === "3k" ? "2k" : tier;
-  const pair = (table[key] || table["720p"])[ratio] || [1280, 720];
+  const pair = (table[tier] || table["720p"])[ratio] || [1280, 720];
   return { width: pair[0], height: pair[1] };
 }

@@ -116,13 +116,12 @@ async function buildTask(job: Job, modelId: string, taskUUID: string, deps: Runw
   if (model.kind === "video" && deps.webhookUrl) task.webhookURL = deps.webhookUrl;
   if (model.kind === "video") {
     task.duration = job.duration_seconds || model.default_seconds || 5;
-    if (model.resolutions?.length && resolution) task.resolution = resolution;
+    const inputLocksSize = Boolean(inputs.frameImages) || Boolean(job.video_asset_id);
+    if (inputLocksSize && model.resolutions?.length && resolution) task.resolution = resolution;
     else if (!(model.id === "muse-video-2" && videos.length)) {
       task.width = size.width;
       task.height = size.height;
     }
-  } else if (model.resolutions?.length && resolution) {
-    task.resolution = resolution;
   } else {
     task.width = job.width || size.width;
     task.height = job.height || size.height;
