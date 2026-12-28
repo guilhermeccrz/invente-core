@@ -13,6 +13,7 @@ export function firestoreStore(projectId: string): Store {
   const characters = db.collection("characters");
   const projects = db.collection("projects");
   const shots = db.collection("shots");
+  const platform = db.collection("platform");
   const tokenCollection = (kind: TokenKind) => db.collection(kind);
   return {
     async findUserByEmail(email) {
@@ -31,6 +32,24 @@ export function firestoreStore(projectId: string): Store {
     },
     async deleteUser(id) {
       await users.doc(id).delete();
+    },
+    async listUsers() {
+      const snap = await users.get();
+      return snap.docs.map((doc) => doc.data() as User);
+    },
+    async listAllJobs() {
+      const snap = await jobs.orderBy("created_at", "desc").limit(2000).get();
+      return snap.docs.map((doc) => doc.data() as Job);
+    },
+    async listCreditUserIds() {
+      const snap = await ledger.where("reason", "==", "credito_manual").limit(2000).get();
+      return [...new Set(snap.docs.map((doc) => String(doc.data().user_id || "")).filter(Boolean))];
+    },
+    async readPlatform() {
+      return readDoc<Record<string, unknown>>(platform, "settings");
+    },
+    async savePlatform(doc) {
+      await platform.doc("settings").set(doc as Record<string, unknown>);
     },
     async saveSession(session) {
       await sessions.doc(session.id).set(session);

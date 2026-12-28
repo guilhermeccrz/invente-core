@@ -1,6 +1,8 @@
 import { findWorkflow } from "./catalog.js";
 import { planShots, type PlannedShot } from "./planner.js";
 import { resolveChoice, type Rates } from "./pricing.js";
+import { resolveOffer } from "./offers.js";
+import { loadSettings } from "./platform.js";
 import { newId } from "./session.js";
 import type { Character, Project, Shot, Store, User } from "./store.js";
 import type { AppRequest, AppResponse, Deps } from "./app.js";
@@ -123,7 +125,7 @@ async function queueCharacterSheet(req: AppRequest, deps: Deps, id: string): Pro
   const character = await ownedCharacter(deps, user.id, id);
   if (!character) return json(404, { error: "nao_encontrado" });
   const workflow = readString(req.body, "workflow") || "flux2_t2i";
-  const choice = resolveChoice(workflow, ratesOf(deps));
+  const choice = resolveOffer(workflow, ratesOf(deps), await loadSettings(deps.store)) || resolveChoice(workflow, ratesOf(deps));
   if (!choice || choice.kind !== "image") return json(400, { error: "workflow_invalido" });
   const angles = [
     ["frente", "folha de personagem, vista de frente, corpo inteiro, fundo neutro"],
@@ -297,7 +299,7 @@ async function renderKeyframes(req: AppRequest, deps: Deps, id: string): Promise
   const project = await ownedProject(deps, user.id, id);
   if (!project) return json(404, { error: "nao_encontrado" });
   const workflow = readString(req.body, "workflow") || "zimage_t2i";
-  const choice = resolveChoice(workflow, ratesOf(deps));
+  const choice = resolveOffer(workflow, ratesOf(deps), await loadSettings(deps.store)) || resolveChoice(workflow, ratesOf(deps));
   if (!choice || choice.kind !== "image") return json(400, { error: "workflow_invalido" });
   const shots = await selectedShots(deps, project.id, req.body);
   if (shots.length === 0) return json(400, { error: "dados_invalidos" });
@@ -319,10 +321,9 @@ async function renderShots(req: AppRequest, deps: Deps, id: string): Promise<App
   const project = await ownedProject(deps, user.id, id);
   if (!project) return json(404, { error: "nao_encontrado" });
   const workflow = readString(req.body, "workflow") || project.video_workflow || "video_auto";
-  const choice = resolveChoice(workflow, ratesOf(deps));
+  const choice = resolveOffer(workflow, ratesOf(deps), await loadSettings(deps.store)) || resolveChoice(workflow, ratesOf(deps));
   if (!choice || choice.kind !== "video") return json(400, { error: "workflow_invalido" });
-  const spec = findWorkflow(choice.workflow);
-  if (!spec) return json(400, { error: "workflow_invalido" });
+  const spec = choice.spec;
   const shots = await selectedShots(deps, project.id, req.body);
   if (shots.length === 0) return json(400, { error: "dados_invalidos" });
   const items = [];
@@ -335,7 +336,7 @@ async function renderShots(req: AppRequest, deps: Deps, id: string): Promise<App
       prompt: `${shot.prompt}. ${shot.camera_move}.`,
       image_asset_id: shot.first_frame_asset_id,
       video_asset_id: spec.video === "required" ? project.motion_asset_id : null,
-      duration_seconds: choice.workflow === "minimax_i2v" || choice.workflow === "minimax_i2v_bf16" || choice.workflow === "ltx2_3_i2v" ? shot.duration_sec : undefined,
+      duration_seconds: choice.workflow === "minimax_i2v" || choice.workflow === "minimax_i2v_bf16" || choice.workflow === "ltx2_3_i2v" || !findWorkflow(choice.workflow) ? shot.duration_sec : undefined,
       project_id: project.id,
       shot_id: shot.id,
     });
@@ -441,7 +442,9 @@ async function requireUser(req: AppRequest, deps: Deps): Promise<User | null> {
   if (!payload) return null;
   const session = await deps.store.findSession(payload.sid);
   if (!session || session.expires_at <= deps.now().toISOString()) return null;
-  return deps.store.findUserById(session.user_id);
+  const user = await deps.store.findUserById(session.user_id);
+  if (!user || user.deleted_at) return null;
+  return user;
 }
 
 function presentCharacter(character: Character) {

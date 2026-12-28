@@ -22,6 +22,12 @@ fi
 if gcloud secrets describe inventa-openai-api-key --project "${PROJECT}" >/dev/null 2>&1; then
   SECRETS="${SECRETS},OPEN_AI_KEY=inventa-openai-api-key:latest"
 fi
+if gcloud secrets describe inventa-runware-api-key --project "${PROJECT}" >/dev/null 2>&1; then
+  SECRETS="${SECRETS},RUNWARE_API_KEY=inventa-runware-api-key:latest"
+fi
+if gcloud secrets describe inventa-admin-password --project "${PROJECT}" >/dev/null 2>&1; then
+  SECRETS="${SECRETS},ADMIN_PASSWORD=inventa-admin-password:latest"
+fi
 
 COMMON="^|^GOOGLE_CLOUD_PROJECT=${PROJECT}|PUBLIC_API_URL=https://api.invente.ai|PUBLIC_APP_URL=https://invente.ai|MEDIA_BUCKET=${BUCKET}|MEDIA_PREFIX=invente.ai/|TASKS_LOCATION=${REGION}|TASKS_QUEUE=inventa-jobs|TASKS_INVOKER_EMAIL=${SA}|DATA_BACKEND=firestore|POD_USD_PER_HOUR=0.70|TOKEN_USD=0.001|TOKEN_MARGIN=1.5|EMAIL_FROM=Invente.AI <support@invente.ai>|MAIL_FROM=Invente.AI <support@invente.ai>"
 

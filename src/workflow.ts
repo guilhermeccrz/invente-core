@@ -111,6 +111,18 @@ export type ModelSettings = {
   cfgs?: number[];
   default_cfg?: number;
   upsampler?: boolean;
+  resolutions?: string[];
+  default_resolution?: string;
+  qualities?: string[];
+  default_quality?: string;
+  modes?: string[];
+  default_mode?: string;
+  audio?: boolean;
+  default_audio?: boolean;
+  formats?: string[];
+  default_format?: string;
+  frames_exclusive?: boolean;
+  resolution_scale?: Record<string, number>;
 };
 
 export function modelSettings(id: string): ModelSettings | undefined {

@@ -13,6 +13,13 @@ export function makeDeps(patch: Partial<Deps> = {}): Deps & { sent: Mail[]; queu
   const sent: Mail[] = [];
   const queued: string[] = [];
   const saved: string[] = [];
+  const store = memoryStore();
+  void store.savePlatform({
+    providers: { runware: false, pod: true },
+    routes: {},
+    prices: {},
+    checked_at: "2026-11-16T00:00:00.000Z",
+  });
   const deps: Deps & { sent: Mail[]; queued: string[]; saved: string[] } = {
     config: loadConfig({
       ROLE: "api",
@@ -24,7 +31,7 @@ export function makeDeps(patch: Partial<Deps> = {}): Deps & { sent: Mail[]; queu
       RESEND_API_KEY: "re_test",
       EMAIL_FROM: "Invente <nao-responda@invente.ai>",
     }),
-    store: memoryStore(),
+    store,
     mailer: {
       async send(mail) {
         sent.push(mail);

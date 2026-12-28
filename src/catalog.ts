@@ -18,7 +18,7 @@ export type WorkflowId =
 export type MediaKind = "image" | "video";
 
 export type CatalogItem = {
-  id: WorkflowId;
+  id: string;
   kind: MediaKind;
   prompt: "required" | "optional";
   image: "required" | "optional" | "no";

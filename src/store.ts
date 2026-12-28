@@ -6,6 +6,7 @@ export type User = {
   email_verified: boolean;
   created_at: string;
   token_balance: number;
+  deleted_at?: string | null;
 };
 
 export type SessionDoc = { id: string; user_id: string; expires_at: string };
@@ -50,6 +51,15 @@ export type Job = {
   tokens_state: "held" | "spent" | "refunded";
   project_id?: string | null;
   shot_id?: string | null;
+  provider?: string | null;
+  remote_model?: string | null;
+  cost_usd?: number | null;
+  price_usd?: number | null;
+  resolution?: string | null;
+  quality?: string | null;
+  render_mode?: string | null;
+  audio?: boolean | null;
+  output_format?: string | null;
 };
 
 export type Asset = {
@@ -162,6 +172,11 @@ export type Store = {
   findUserByGoogleSub(sub: string): Promise<User | null>;
   saveUser(user: User): Promise<void>;
   deleteUser(id: string): Promise<void>;
+  listUsers(): Promise<User[]>;
+  listAllJobs(): Promise<Job[]>;
+  listCreditUserIds(): Promise<string[]>;
+  readPlatform(): Promise<unknown>;
+  savePlatform(doc: unknown): Promise<void>;
   saveSession(session: SessionDoc): Promise<void>;
   findSession(id: string): Promise<SessionDoc | null>;
   deleteSession(id: string): Promise<void>;
@@ -204,6 +219,8 @@ export function memoryStore(): Store {
   const characters: Character[] = [];
   const projects: Project[] = [];
   const shots: Shot[] = [];
+  const credits = new Set<string>();
+  let platform: unknown = null;
   return {
     async findUserByEmail(email) {
       return users.find((user) => user.email === email) ?? null;
@@ -222,6 +239,21 @@ export function memoryStore(): Store {
     async deleteUser(id) {
       const index = users.findIndex((user) => user.id === id);
       if (index >= 0) users.splice(index, 1);
+    },
+    async listUsers() {
+      return users.map((user) => ({ ...user }));
+    },
+    async listAllJobs() {
+      return jobs.map((job) => ({ ...job }));
+    },
+    async listCreditUserIds() {
+      return [...credits];
+    },
+    async readPlatform() {
+      return platform;
+    },
+    async savePlatform(doc) {
+      platform = doc;
     },
     async saveSession(session) {
       sessions.push(session);
@@ -281,6 +313,7 @@ export function memoryStore(): Store {
       const balance = user.token_balance ?? 0;
       if (input.delta < 0 && balance + input.delta < 0) return { error: "insuficiente" };
       user.token_balance = balance + input.delta;
+      if (input.reason === "credito_manual") credits.add(user.id);
       return { balance: user.token_balance };
     },
     async savePod(pod) {

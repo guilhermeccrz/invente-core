@@ -10,7 +10,10 @@ import { memoryStore } from "./store.js";
 import type { Deps } from "./app.js";
 import { extractLastFrame, stitchClips } from "./ffmpeg.js";
 import { CATALOG } from "./catalog.js";
+import { startPriceBot } from "./prices.js";
+import { readFileSync } from "node:fs";
 
+loadLocalEnv();
 const config = loadConfig();
 
 const deps: Deps = {
@@ -68,5 +71,23 @@ if (config.dataBackend !== "firestore") {
   });
 }
 
+if (config.role === "api") startPriceBot(deps.store, deps.now);
+
 await listen(deps, config.port);
 console.log(`invente-core ${config.role} na porta ${config.port}`);
+
+function loadLocalEnv(): void {
+  try {
+    const text = readFileSync(".env", "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
+      const index = trimmed.indexOf("=");
+      const key = trimmed.slice(0, index).trim();
+      const value = trimmed.slice(index + 1).trim().replace(/^"|"$/g, "");
+      if (key && process.env[key] === undefined) process.env[key] = value;
+    }
+  } catch {
+    // Sem .env local, vale o ambiente do processo.
+  }
+}

@@ -28,6 +28,8 @@ export type Config = {
   tokenUsd: number;
   tokenMargin: number;
   openAiKey: string;
+  runwareKey: string;
+  adminPassword: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -59,6 +61,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tokenUsd: rates.tokenUsd,
     tokenMargin: rates.margin,
     openAiKey: env.OPEN_AI_KEY || "",
+    runwareKey: env.RUNWARE_API_KEY || env.RUNWARE || "",
+    adminPassword: env.ADMIN_PASSWORD || "",
   };
 }
 

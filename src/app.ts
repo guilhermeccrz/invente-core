@@ -1,7 +1,13 @@
 import { randomInt } from "node:crypto";
 import type { Config } from "./config.js";
 import { executionWorkflow, findWorkflow, loadWorkflow, podRuns } from "./catalog.js";
-import { offersForPods, pricingHeader, resolveChoice, type Rates } from "./pricing.js";
+import { pricingHeader, type Rates } from "./pricing.js";
+import { findRunwareModel } from "./aggregators.js";
+import type { PlatformSettings } from "./aggregators.js";
+import { routeAdmin } from "./admin.js";
+import { publicOffers, quoteRunware, resolveOffer } from "./offers.js";
+import { ensurePrices } from "./prices.js";
+import { runRunware } from "./runware.js";
 import { uploadToComfy, type PodResult, type PodRun } from "./comfy.js";
 import { EmailNotConfigured, notify, type Mailer } from "./email/notify.js";
 import { objectName } from "./mediaPath.js";
@@ -121,6 +127,8 @@ async function route(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (method === "GET" && path.startsWith("/v1/jobs/")) return getJob(req, deps, path.slice("/v1/jobs/".length));
   if (method === "POST" && path === "/v1/tasks/jobs") return runTask(req, deps);
   if (method === "POST" && path === "/v1/tasks/trash") return runTrash(req, deps);
+  const admin = await routeAdmin(req, deps);
+  if (admin) return admin;
   const studio = await routeStudio(req, deps);
   if (studio) return studio;
   return json(404, { error: "nao_encontrado" });
@@ -193,6 +201,7 @@ async function login(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (!user?.password_hash || !password || !(await verifyPassword(password, user.password_hash))) {
     return json(401, { error: "credenciais_invalidas" });
   }
+  if (user.deleted_at) return json(401, { error: "credenciais_invalidas" });
   if (!user.email_verified) return json(403, { error: "email_nao_confirmado" });
   return openSession(user, req, deps);
 }
@@ -276,6 +285,9 @@ async function googleCallback(req: AppRequest, deps: Deps): Promise<AppResponse>
       token_balance: 0,
     };
   }
+  if (user.deleted_at) {
+    return { status: 302, headers: { location: `${deps.config.publicAppUrl}/login` } };
+  }
   user.token_balance = user.token_balance ?? 0;
   user.google_sub = profile.sub;
   user.email_verified = true;
@@ -294,9 +306,10 @@ async function me(req: AppRequest, deps: Deps): Promise<AppResponse> {
 
 async function listWorkflows(deps: Deps): Promise<AppResponse> {
   const rates = ratesOf(deps.config);
+  const settings = await ensurePrices(deps.store, deps.now());
   return json(200, {
     ...pricingHeader(rates),
-    workflows: offersForPods(await deps.store.listPods(), rates),
+    workflows: publicOffers(await deps.store.listPods(), rates, settings),
     poll_after_ms: POLL_AFTER_MS,
     frames: IMAGE_FRAMES,
   });
@@ -305,7 +318,8 @@ async function listWorkflows(deps: Deps): Promise<AppResponse> {
 async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const user = await currentUser(req, deps);
   if (!user) return json(401, { error: "sem_sessao" });
-  const parsed = parseItems(req.body, req.path === "/v1/jobs", ratesOf(deps.config));
+  const settings = await ensurePrices(deps.store, deps.now());
+  const parsed = parseItems(req.body, req.path === "/v1/jobs", ratesOf(deps.config), settings);
   if ("error" in parsed) return json(parsed.status, { error: parsed.error });
   for (const item of parsed.items) {
     const mentioned = await applyCharacterMentions(deps.store, user.id, item.prompt, item.image_asset_id, item.reference_asset_ids || []);
@@ -316,7 +330,7 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
   }
   const pods = (await deps.store.listPods()).filter((pod) => pod.enabled);
   for (const item of parsed.items) {
-    if (!pods.some((pod) => podRuns(pod.workflows, item.workflow))) return json(409, { error: "workflow_indisponivel" });
+    if (item.provider !== "runware" && !pods.some((pod) => podRuns(pod.workflows, item.workflow))) return json(409, { error: "workflow_indisponivel" });
     const assetError = await validateAssets(deps, user.id, item);
     if (assetError) return json(400, { error: assetError });
   }
@@ -379,6 +393,15 @@ async function createJobs(req: AppRequest, deps: Deps): Promise<AppResponse> {
         tokens_state: "held",
         project_id: item.project_id,
         shot_id: item.shot_id,
+        provider: item.provider,
+        remote_model: item.remote_model,
+        cost_usd: item.cost_usd,
+        price_usd: item.price_usd,
+        resolution: item.resolution,
+        quality: item.quality,
+        render_mode: item.render_mode,
+        audio: item.audio,
+        output_format: item.output_format,
       };
       await deps.store.saveJob(job);
       const delivery = await deps.enqueue(job.id);
@@ -459,6 +482,7 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
   const job = jobId ? await deps.store.findJob(jobId) : null;
   if (!job || job.status === "done" || job.status === "error" || job.status === "running") return json(200, { ok: true, ignored: true });
   if (job.workflow === "montagem") return runMontage(job, deps);
+  if (job.provider === "runware") return runRemoteJob(job, deps);
   const pod = await claimReadyPod(job, deps);
   if (pod === "none") return failJob(job, deps, "pod_not_configured", true);
   if (pod === "down" || pod === "busy") {
@@ -543,6 +567,66 @@ async function runTask(req: AppRequest, deps: Deps): Promise<AppResponse> {
     const retry = Number(req.headers["x-cloudtasks-taskretrycount"] || "0");
     const giveUp = terminal(reason) || retry >= 2;
     return failJob(job, deps, reason, giveUp, user);
+  }
+}
+
+async function runRemoteJob(job: Job, deps: Deps): Promise<AppResponse> {
+  job.status = "running";
+  job.stage = "generating";
+  job.progress = 35;
+  job.started_at = deps.now().toISOString();
+  job.updated_at = job.started_at;
+  await deps.store.saveJob(job);
+  const user = await deps.store.findUserById(job.user_id);
+  try {
+    const result = await runRunware(job, {
+      key: deps.config.runwareKey,
+      loadAsset: async (assetId) => {
+        const asset = await deps.store.findAsset(assetId);
+        if (!asset || asset.user_id !== job.user_id) throw new Error("asset_ausente");
+        return { bytes: await deps.loadMedia(asset.object_name), contentType: asset.content_type };
+      },
+    });
+    if (typeof result.cost === "number") job.cost_usd = result.cost;
+    job.stage = "saving";
+    job.progress = 95;
+    job.updated_at = deps.now().toISOString();
+    await deps.store.saveJob(job);
+    const assetId = newId();
+    const name = objectName(deps.config.mediaPrefix, job.user_id, job.kind, assetId, extOf(result.contentType, result.url));
+    await deps.saveMedia(name, result.bytes, result.contentType);
+    const asset: Asset = {
+      id: assetId,
+      user_id: job.user_id,
+      created_at: deps.now().toISOString(),
+      object_name: name,
+      content_type: result.contentType,
+      job_id: job.id,
+      kind: job.kind,
+      workflow: job.workflow,
+      prompt: job.prompt,
+      mode: job.mode,
+    };
+    await deps.store.saveAsset(asset);
+    await finishShotJob(deps, job.id, assetId, job.kind, null);
+    job.status = "done";
+    job.stage = "done";
+    job.progress = 100;
+    job.asset_id = assetId;
+    job.error = null;
+    job.tokens_state = "spent";
+    job.updated_at = deps.now().toISOString();
+    await deps.store.saveJob(job);
+    if (user) {
+      try {
+        await notify(deps.mailer, { kind: "job_ready", to: user.email, jobId: job.id, link: `${deps.config.publicAppUrl}/jobs/${job.id}` });
+      } catch {
+        // O arquivo já está no bucket.
+      }
+    }
+    return json(200, { ok: true, asset_id: assetId });
+  } catch (error) {
+    return failJob(job, deps, safeReason(error), true, user);
   }
 }
 
@@ -954,19 +1038,28 @@ function ratesOf(config: Config): Rates {
   return { podUsdPerHour: config.podUsdPerHour, tokenUsd: config.tokenUsd, margin: config.tokenMargin };
 }
 
-function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item[] } | { error: string; status: number } {
+function parseItems(body: unknown, legacy: boolean, rates: Rates, settings: PlatformSettings): { items: Item[] } | { error: string; status: number } {
   const raw = readItemList(body, legacy);
   if (raw.length === 0 || raw.length > MAX_ITEMS) return { error: "dados_invalidos", status: 400 };
   const items: Item[] = [];
   for (const entry of raw) {
     const requested = readString(entry, "workflow") || (legacy ? "zimage_t2i" : "");
-    const choice = resolveChoice(requested, rates);
+  const sentSeconds = entry && typeof entry === "object" ? (entry as Record<string, unknown>).duration_seconds : undefined;
+    const sentResolution = readString(entry, "resolution") || null;
+    const sentAudio = entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).audio === "boolean" ? (entry as Record<string, unknown>).audio as boolean : null;
+    const choice = resolveOffer(requested, rates, settings, {
+      seconds: typeof sentSeconds === "number" ? sentSeconds : null,
+      resolution: sentResolution,
+      audio: sentAudio,
+    });
     if (!choice) return { error: "workflow_invalido", status: 400 };
+    const model = findRunwareModel(choice.workflow);
     const spec = choice.spec;
     const kindField = readString(entry, "kind");
     if (kindField && kindField !== choice.kind) return { error: "dados_invalidos", status: 400 };
     const prompt = readString(entry, "prompt");
-    if (prompt.length > 2000 || (spec.prompt === "required" && !prompt)) return { error: "prompt_invalido", status: 400 };
+    const promptLimit = model ? 8000 : 2000;
+    if (prompt.length > promptLimit || (spec.prompt === "required" && !prompt)) return { error: "prompt_invalido", status: 400 };
     const image = readNullable(entry, "image_asset_id");
     const video = readNullable(entry, "video_asset_id");
     if (spec.image === "required" && !image) return { error: "asset_ausente", status: 400 };
@@ -982,17 +1075,19 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
     if (lastImage && !spec.last_frame && !minimax) return { error: "dados_invalidos", status: 400 };
     const references = readReferenceIds(entry, choice.workflow);
     if (references === "invalid" || (references.length > 0 && !image) || (image && references.includes(image))) return { error: "dados_invalidos", status: 400 };
-    if (lastImage && minimax && (lastImage === image || references.includes(lastImage))) return { error: "dados_invalidos", status: 400 };
+    if (lastImage && (minimax || model) && (lastImage === image || references.includes(lastImage))) return { error: "dados_invalidos", status: 400 };
+    if (model?.frames_exclusive && image && references.length > 0) return { error: "dados_invalidos", status: 400 };
     const extraVideos = readVideoIds(entry, choice.workflow);
     if (extraVideos === "invalid" || (extraVideos.length > 0 && !video) || (video && extraVideos.includes(video))) return { error: "dados_invalidos", status: 400 };
     if (video && spec.video === "no") return { error: "dados_invalidos", status: 400 };
+    const quote = model ? quoteRunware(model.id, rates, settings, { seconds: options.seconds, resolution: options.resolution, audio: options.audio }) : null;
     const seed = readSeed(entry);
     for (let index = 0; index < count; index += 1) {
       items.push({
         requested: choice.requested,
         workflow: choice.workflow,
         mode: choice.mode,
-        tokens: choice.tokens,
+        tokens: quote?.tokens ?? choice.tokens,
         kind: choice.kind,
         prompt,
         seed: index === 0 ? seed : null,
@@ -1011,6 +1106,15 @@ function parseItems(body: unknown, legacy: boolean, rates: Rates): { items: Item
         upsampler: options.upsampler,
         project_id: readNullable(entry, "project_id"),
         shot_id: readNullable(entry, "shot_id"),
+        provider: model ? "runware" : "pod",
+        remote_model: model?.remote ?? null,
+        cost_usd: quote?.cost_usd ?? null,
+        price_usd: quote?.usd ?? null,
+        resolution: options.resolution,
+        quality: options.quality,
+        render_mode: options.render_mode,
+        audio: options.audio,
+        output_format: options.output_format,
       });
     }
   }
@@ -1050,7 +1154,9 @@ async function openSession(user: User, req: AppRequest, deps: Deps): Promise<App
 async function currentUser(req: AppRequest, deps: Deps): Promise<User | null> {
   const session = await currentSession(req, deps);
   if (!session) return null;
-  return deps.store.findUserById(session.user_id);
+  const user = await deps.store.findUserById(session.user_id);
+  if (!user || user.deleted_at) return null;
+  return user;
 }
 
 async function currentSession(req: AppRequest, deps: Deps) {
@@ -1190,6 +1296,15 @@ type Item = {
   upsampler: boolean | null;
   project_id: string | null;
   shot_id: string | null;
+  provider: "runware" | "pod";
+  remote_model: string | null;
+  cost_usd: number | null;
+  price_usd: number | null;
+  resolution: string | null;
+  quality: string | null;
+  render_mode: string | null;
+  audio: boolean | null;
+  output_format: string | null;
 };
 
 function readString(body: unknown, key: string): string {
@@ -1214,13 +1329,42 @@ function readFrame(body: unknown, workflow: string): { width: number; height: nu
   const record = body as Record<string, unknown>;
   if (record.width == null && record.height == null) return null;
   if (typeof record.width !== "number" || typeof record.height !== "number") return "invalid";
+  if (findRunwareModel(workflow)) {
+    if (record.width < 64 || record.height < 64 || record.width > 8192 || record.height > 8192) return "invalid";
+    return { width: record.width, height: record.height };
+  }
   const allowed = workflow === "ltx2_3_i2v" ? allowedLtxFrame(record.width, record.height) : allowedFrame(record.width, record.height);
   if (!allowed) return "invalid";
   return { width: record.width, height: record.height };
 }
 
-function readVideoOptions(body: unknown, workflow: string): { seconds: number | null; aspect: string | null; fps: number | null; steps: number | null; cfg: number | null; upsampler: boolean | null } | "invalid" {
-  const empty = { seconds: null, aspect: null, fps: null, steps: null, cfg: null, upsampler: null };
+function readVideoOptions(body: unknown, workflow: string): { seconds: number | null; aspect: string | null; fps: number | null; steps: number | null; cfg: number | null; upsampler: boolean | null; resolution: string | null; quality: string | null; render_mode: string | null; audio: boolean | null; output_format: string | null } | "invalid" {
+  const empty = { seconds: null, aspect: null, fps: null, steps: null, cfg: null, upsampler: null, resolution: null, quality: null, render_mode: null, audio: null, output_format: null };
+  const model = findRunwareModel(workflow);
+  if (model) {
+    if (!body || typeof body !== "object") {
+      return { ...empty, seconds: model.default_seconds ?? null, aspect: model.default_aspect ?? null, resolution: model.default_resolution ?? null, quality: model.default_quality ?? null, render_mode: model.default_mode ?? null, audio: model.default_audio ?? null, output_format: model.default_format ?? null };
+    }
+    const record = body as Record<string, unknown>;
+    const seconds = record.duration_seconds == null ? model.default_seconds ?? null : record.duration_seconds;
+    const aspect = typeof record.aspect_ratio === "string" && record.aspect_ratio ? record.aspect_ratio : model.default_aspect ?? null;
+    const resolution = typeof record.resolution === "string" && record.resolution ? record.resolution : model.default_resolution ?? null;
+    const quality = typeof record.quality === "string" && record.quality ? record.quality : model.default_quality ?? null;
+    const renderMode = typeof record.render_mode === "string" && record.render_mode ? record.render_mode : model.default_mode ?? null;
+    const audio = typeof record.audio === "boolean" ? record.audio : model.default_audio ?? null;
+    const outputFormat = typeof record.output_format === "string" && record.output_format ? record.output_format : model.default_format ?? null;
+    if (model.seconds && seconds == null) return "invalid";
+    if (model.seconds && typeof seconds !== "number") return "invalid";
+    if (model.aspects && aspect && !model.aspects.some((item) => item.id === aspect)) return "invalid";
+    if (model.resolutions && resolution && !model.resolutions.includes(resolution)) return "invalid";
+    if (model.qualities && quality && !model.qualities.includes(quality)) return "invalid";
+    if (model.modes && renderMode && !model.modes.includes(renderMode)) return "invalid";
+    if (model.formats && outputFormat && !model.formats.includes(outputFormat)) return "invalid";
+    const chosenSeconds = model.seconds && typeof seconds === "number"
+      ? model.seconds.reduce((best, item) => Math.abs(item - seconds) < Math.abs(best - seconds) ? item : best, model.seconds[0])
+      : typeof seconds === "number" ? seconds : null;
+    return { ...empty, seconds: chosenSeconds, aspect, resolution, quality, render_mode: renderMode, audio, output_format: outputFormat };
+  }
   if (!body || typeof body !== "object") return empty;
   const record = body as Record<string, unknown>;
   const sentSeconds = record.duration_seconds != null;
@@ -1268,7 +1412,8 @@ function readReferenceIds(body: unknown, workflow: string): string[] | "invalid"
   if (value.length === 0) return [];
   const flux = workflow === "flux3_klein_t2i" || workflow === "flux3_klein_edit";
   const minimax = workflow === "minimax_i2v" || workflow === "minimax_i2v_bf16";
-  const limit = flux ? FLUX3_REFERENCE_LIMIT - 1 : minimax ? MINIMAX_IMAGE_LIMIT - 1 : 0;
+  const remote = findRunwareModel(workflow);
+  const limit = remote ? Math.max(0, remote.reference_images - 1) : flux ? FLUX3_REFERENCE_LIMIT - 1 : minimax ? MINIMAX_IMAGE_LIMIT - 1 : 0;
   if (!limit || value.length > limit) return "invalid";
   const ids = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80);
   if (ids.length !== value.length || new Set(ids).size !== ids.length) return "invalid";
@@ -1282,7 +1427,9 @@ function readVideoIds(body: unknown, workflow: string): string[] | "invalid" {
   if (!Array.isArray(value)) return "invalid";
   if (value.length === 0) return [];
   const minimax = workflow === "minimax_i2v" || workflow === "minimax_i2v_bf16";
-  if (!minimax || value.length > MINIMAX_VIDEO_LIMIT - 1) return "invalid";
+  const remote = findRunwareModel(workflow);
+  const limit = remote ? Math.max(0, remote.reference_videos - 1) : minimax ? MINIMAX_VIDEO_LIMIT - 1 : 0;
+  if (!limit || value.length > limit) return "invalid";
   const ids = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0 && item.length <= 80);
   if (ids.length !== value.length || new Set(ids).size !== ids.length) return "invalid";
   return ids;
