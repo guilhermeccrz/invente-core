@@ -35,9 +35,9 @@ export function mediaDeleter(config: Config) {
 
 export function mediaSigner(config: Config) {
   const bucket = bucketOf(config);
-  return async (name: string) => {
+  return async (name: string, ttlMs = 15 * 60 * 1000) => {
     assertSafeObjectName(name, config.mediaPrefix);
-    const [url] = await bucket.file(name).getSignedUrl({ action: "read", expires: Date.now() + 15 * 60 * 1000 });
+    const [url] = await bucket.file(name).getSignedUrl({ action: "read", expires: Date.now() + ttlMs });
     return url;
   };
 }

@@ -150,6 +150,21 @@ export function openApiSpec(publicApiUrl: string) {
           responses: { "201": { description: "Asset criado, com media_path" }, "401": { description: "Sem sessão" } },
         },
       },
+      "/v1/originals": {
+        get: {
+          tags: ["gallery"],
+          summary: "Lista os Originais da home, com video e poster em /v1/originals/{id}",
+          responses: { "200": { description: "Tres filmes Originais Invente.ai" } },
+        },
+      },
+      "/v1/originals/{id}": {
+        get: {
+          tags: ["gallery"],
+          summary: "Redireciona para o video ou o poster assinado do Original",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "302": { description: "URL assinada do arquivo" }, "404": { description: "Nao encontrado" } },
+        },
+      },
       "/v1/media/{id}": {
         get: {
           tags: ["gallery"],

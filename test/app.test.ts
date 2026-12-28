@@ -780,6 +780,21 @@ test("arquivar tira a imagem da galeria ativa e da vitrine da comunidade", async
   assert.deepEqual((back.body as { items: { id: string }[] }).items.map((item) => item.id), ["imgoutrairmagem1", "imgpublicaimgpub"]);
 });
 
+test("originais da home listam os tres filmes e redirecionam para o storage", async () => {
+  const deps = makeDeps();
+  const listed = await handle({ method: "GET", path: "/v1/originals", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(listed.status, 200);
+  assert.deepEqual((listed.body as { items: { id: string; video_url: string }[] }).items.map((item) => item.id), ["cyberpunk", "new-lands", "order-in-hell"]);
+  const video = await handle({ method: "GET", path: "/v1/originals/cyberpunk", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(video.status, 302);
+  assert.equal(video.headers.location, "https://signed.example/invente.ai/originals/cyberpunk.mp4");
+  const poster = await handle({ method: "GET", path: "/v1/originals/new-lands/poster", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(poster.status, 302);
+  assert.equal(poster.headers.location, "https://signed.example/invente.ai/originals/new-lands.jpg");
+  const missing = await handle({ method: "GET", path: "/v1/originals/nao-existe", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
+  assert.equal(missing.status, 404);
+});
+
 function task(jobId: string) {
   return {
     method: "POST",

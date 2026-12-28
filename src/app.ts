@@ -66,7 +66,7 @@ export type Deps = {
   readPodToken: (secretName: string) => Promise<string>;
   probePod: (pod: Pod, token: string) => Promise<boolean>;
   loadMedia: (name: string) => Promise<Buffer>;
-  signMedia: (name: string) => Promise<string>;
+  signMedia: (name: string, ttlMs?: number) => Promise<string>;
   deleteMedia: (name: string) => Promise<void>;
   saveMedia: (name: string, bytes: Buffer, contentType: string) => Promise<void>;
   exchangeGoogleCode: (code: string) => Promise<{ sub: string; email: string }>;
@@ -118,6 +118,8 @@ async function route(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (method === "PATCH" && path.startsWith("/v1/gallery/")) return patchGalleryItem(req, deps, path.slice("/v1/gallery/".length));
   if (method === "GET" && path === "/v1/community") return listCommunity(deps);
   if (method === "GET" && path.startsWith("/v1/community/")) return readCommunityImage(deps, path.slice("/v1/community/".length));
+  if (method === "GET" && path === "/v1/originals") return listOriginals();
+  if (method === "GET" && path.startsWith("/v1/originals/")) return readOriginal(deps, path.slice("/v1/originals/".length));
   if (method === "POST" && path.startsWith("/v1/gallery/") && path.endsWith("/restore")) return restoreGalleryItem(req, deps, path.slice("/v1/gallery/".length, -"/restore".length));
   if (method === "POST" && path === "/v1/assets/grant") return uploadGrant(req, deps);
   if (method === "POST" && path === "/v1/assets") return uploadReference(req, deps);
@@ -964,6 +966,32 @@ async function listCommunity(deps: Deps): Promise<AppResponse> {
       result_url: `/v1/community/${asset.id}`,
     })),
   });
+}
+
+const ORIGINALS = [
+  { id: "cyberpunk", title: "Cyberpunk", video: "invente.ai/originals/cyberpunk.mp4", poster: "invente.ai/originals/cyberpunk.jpg" },
+  { id: "new-lands", title: "New Lands", video: "invente.ai/originals/new-lands.mp4", poster: "invente.ai/originals/new-lands.jpg" },
+  { id: "order-in-hell", title: "Order in Hell", video: "invente.ai/originals/order-in-hell.mp4", poster: "invente.ai/originals/order-in-hell.jpg" },
+] as const;
+
+function listOriginals(): AppResponse {
+  return json(200, {
+    items: ORIGINALS.map((item) => ({
+      id: item.id,
+      title: item.title,
+      video_url: `/v1/originals/${item.id}`,
+      poster_url: `/v1/originals/${item.id}/poster`,
+    })),
+  });
+}
+
+async function readOriginal(deps: Deps, rawId: string): Promise<AppResponse> {
+  const poster = rawId.endsWith("/poster");
+  const id = poster ? rawId.slice(0, -"/poster".length) : rawId;
+  const item = ORIGINALS.find((entry) => entry.id === id);
+  if (!item) return json(404, { error: "nao_encontrado" });
+  const url = await deps.signMedia(poster ? item.poster : item.video, 6 * 60 * 60 * 1000);
+  return { status: 302, headers: { location: url, "cache-control": "private, max-age=60" } };
 }
 
 async function readCommunityImage(deps: Deps, id: string): Promise<AppResponse> {
