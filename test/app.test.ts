@@ -328,9 +328,9 @@ test("referencia fica no bucket do usuario e so ele le", async () => {
   const savedName = [...files.keys()][0] || "";
   assert.match(savedName, /^invente\.ai\/users\/[a-f0-9]{32}\/images\/[a-f0-9]{32}\.png$/);
   const media = await handle({ method: "GET", path: body.media_path, query: new URLSearchParams(), headers: {}, body: undefined, cookies }, deps);
-  assert.equal(media.status, 200);
-  assert.equal(Buffer.isBuffer(media.raw) ? media.raw.length : 0, png.length);
-  assert.match(String(media.headers["cache-control"] || ""), /immutable/);
+  assert.equal(media.status, 302);
+  assert.equal(media.headers.location, `https://signed.example/${savedName}`);
+  assert.match(String(media.headers["cache-control"] || ""), /max-age=60/);
   const stranger = await handle({ method: "GET", path: body.media_path, query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(stranger.status, 401);
   const local = await handle({
@@ -580,10 +580,11 @@ test("a home mostra as tres criacoes mais novas, imagem ou video", async () => {
   assert.equal(items[0].result_url, "/v1/community/destaque");
   assert.equal(items[1].kind, "video");
   const image = await handle({ method: "GET", path: "/v1/community/quatro", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
-  assert.equal(image.status, 200);
+  assert.equal(image.status, 302);
+  assert.match(String(image.headers.location || ""), /^https:\/\/signed\.example\//);
   const clip = await handle({ method: "GET", path: "/v1/community/video", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
-  assert.equal(clip.status, 200);
-  assert.equal(clip.headers["content-type"], "video/mp4");
+  assert.equal(clip.status, 302);
+  assert.match(String(clip.headers.location || ""), /^https:\/\/signed\.example\//);
   const hidden = await handle({ method: "GET", path: "/v1/community/velha", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(hidden.status, 404);
   const archived = await handle({ method: "GET", path: "/v1/community/arquivo", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);

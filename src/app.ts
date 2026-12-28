@@ -999,12 +999,8 @@ async function readCommunityImage(deps: Deps, id: string): Promise<AppResponse> 
   const asset = await deps.store.findAsset(id);
   const recent = await deps.store.listRecentImages(3);
   if (!asset || !recent.some((item) => item.id === asset.id)) return json(404, { error: "nao_encontrado" });
-  const bytes = await deps.loadMedia(asset.object_name);
-  return {
-    status: 200,
-    headers: { "content-type": asset.content_type || "image/png", "cache-control": "private, max-age=604800, immutable" },
-    raw: bytes,
-  };
+  const url = await deps.signMedia(asset.object_name);
+  return { status: 302, headers: { location: url, "cache-control": "private, max-age=60" } };
 }
 
 async function listGallery(req: AppRequest, deps: Deps): Promise<AppResponse> {
@@ -1382,12 +1378,8 @@ async function readMedia(req: AppRequest, deps: Deps, id: string): Promise<AppRe
   if (!user) return json(401, { error: "sem_sessao" });
   const asset = await deps.store.findAsset(id);
   if (!asset || asset.user_id !== user.id) return json(404, { error: "nao_encontrado" });
-  const bytes = await deps.loadMedia(asset.object_name);
-  return {
-    status: 200,
-    headers: { "content-type": asset.content_type || "application/octet-stream", "cache-control": "private, max-age=604800, immutable" },
-    raw: bytes,
-  };
+  const url = await deps.signMedia(asset.object_name);
+  return { status: 302, headers: { location: url, "cache-control": "private, max-age=60" } };
 }
 
 function corsHeaders(origin: string, appUrl: string): Record<string, string> {

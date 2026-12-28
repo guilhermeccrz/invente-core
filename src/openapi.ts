@@ -168,16 +168,16 @@ export function openApiSpec(publicApiUrl: string) {
       "/v1/media/{id}": {
         get: {
           tags: ["gallery"],
-          summary: "Devolve o arquivo do usuário autenticado",
+          summary: "Redireciona para o arquivo assinado do usuário autenticado",
           security: [{ cookie: [] }],
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
-          responses: { "200": { description: "Bytes do arquivo" }, "404": { description: "Não encontrado" } },
+          responses: { "302": { description: "URL assinada do arquivo" }, "404": { description: "Não encontrado" } },
         },
       },
       "/v1/gallery": {
         get: {
           tags: ["jobs"],
-          summary: "Galeria da conta, em páginas. A URL assinada vale 15 minutos. O arquivo em /v1/media fica em cache pelo id.",
+          summary: "Galeria da conta, em páginas. A URL assinada vale 15 minutos. /v1/media redireciona para o arquivo assinado.",
           security: [{ cookie: [] }],
           parameters: [
             { name: "kind", in: "query", schema: { type: "string", enum: ["image", "video"] } },
