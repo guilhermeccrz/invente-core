@@ -12,25 +12,12 @@ gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
 docker build -t "${IMAGE}" .
 docker push "${IMAGE}"
 
-SECRETS="SESSION_SECRET=inventa-session-secret:latest"
-if gcloud secrets describe inventa-resend-api-key --project "${PROJECT}" >/dev/null 2>&1; then
-  SECRETS="${SECRETS},RESEND_API_KEY=inventa-resend-api-key:latest"
-fi
-if gcloud secrets describe inventa-google-client-id --project "${PROJECT}" >/dev/null 2>&1; then
-  SECRETS="${SECRETS},GOOGLE_CLIENT_ID=inventa-google-client-id:latest,GOOGLE_CLIENT_SECRET=inventa-google-client-secret:latest"
-fi
+SECRETS="SESSION_SECRET=inventa-session-secret:latest,RESEND_API_KEY=inventa-resend-api-key:latest,GOOGLE_CLIENT_ID=inventa-google-client-id:latest,GOOGLE_CLIENT_SECRET=inventa-google-client-secret:latest,RUNWARE_API_KEY=inventa-runware-api-key:latest,ADMIN_PASSWORD=inventa-admin-password:latest,STRIPE_SECRET_KEY=inventa-stripe-secret-key:latest,STRIPE_WEBHOOK_SECRET=inventa-stripe-webhook-secret:latest"
 if gcloud secrets describe inventa-openai-api-key --project "${PROJECT}" >/dev/null 2>&1; then
   SECRETS="${SECRETS},OPEN_AI_KEY=inventa-openai-api-key:latest"
 fi
-SECRETS="${SECRETS},RUNWARE_API_KEY=inventa-runware-api-key:latest,ADMIN_PASSWORD=inventa-admin-password:latest"
 if gcloud secrets describe inventa-adm-pass --project "${PROJECT}" >/dev/null 2>&1; then
   SECRETS="${SECRETS},ADM_PASS=inventa-adm-pass:latest"
-fi
-if gcloud secrets describe inventa-stripe-secret-key --project "${PROJECT}" >/dev/null 2>&1; then
-  SECRETS="${SECRETS},STRIPE_SECRET_KEY=inventa-stripe-secret-key:latest"
-fi
-if gcloud secrets describe inventa-stripe-webhook-secret --project "${PROJECT}" >/dev/null 2>&1; then
-  SECRETS="${SECRETS},STRIPE_WEBHOOK_SECRET=inventa-stripe-webhook-secret:latest"
 fi
 
 COMMON="^|^GOOGLE_CLOUD_PROJECT=${PROJECT}|PUBLIC_API_URL=https://api.invente.ai|PUBLIC_APP_URL=https://invente.ai|MEDIA_BUCKET=${BUCKET}|MEDIA_PREFIX=invente.ai/|TASKS_LOCATION=${REGION}|TASKS_QUEUE=inventa-jobs|TASKS_INVOKER_EMAIL=${SA}|DATA_BACKEND=firestore|POD_USD_PER_HOUR=0.70|TOKEN_USD=0.01|TOKEN_MARGIN=1.5|EMAIL_FROM=Invente.AI <support@invente.ai>|MAIL_FROM=Invente.AI <support@invente.ai>"
