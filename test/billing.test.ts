@@ -4,19 +4,22 @@ import bcrypt from "bcryptjs";
 import { handle } from "../src/app.js";
 import { findPlan, settlePlan } from "../src/plans.js";
 import { stripeSignatureOk } from "../src/billing.js";
-import { makeDeps } from "./app.test.js";
+import { cookieOf, makeDeps } from "./app.test.js";
 import { createHmac } from "node:crypto";
 
 test("planos publicos trazem Standard, Plus e Pro", async () => {
   const deps = makeDeps();
   const listed = await handle({ method: "GET", path: "/v1/billing/plans", query: new URLSearchParams(), headers: {}, body: undefined, cookies: {} }, deps);
   assert.equal(listed.status, 200);
-  const body = listed.body as { plans: { id: string; monthly_usd: number; credits: number }[]; topup: string };
+  const body = listed.body as { plans: { id: string; monthly_usd: number; credits: number }[]; topup: { min_usd: number; packs: { id: string; usd: number; credits: number; subscription_credits: number }[] } };
   assert.deepEqual(body.plans.map((plan) => plan.id), ["standard", "plus", "pro"]);
   assert.equal(findPlan("standard")?.credits, 1900);
   assert.equal(findPlan("plus")?.monthly_usd, 49);
   assert.equal(findPlan("pro")?.credits, 9900);
-  assert.equal(body.topup, "em_breve");
+  assert.equal(body.topup.min_usd, 20);
+  assert.deepEqual(body.topup.packs.map((pack) => pack.id), ["p20", "p50", "p100"]);
+  assert.equal(body.topup.packs[0].usd, 20);
+  assert.ok(body.topup.packs[0].credits < body.topup.packs[0].subscription_credits);
 });
 
 test("admin aceita hash bcrypt e credito do ciclo expira", async () => {
@@ -97,6 +100,59 @@ test("assinatura nova avisa o e-mail de cobranca e a renovacao nao", async () =>
     globalThis.fetch = original;
   }
 });
+
+test("pacote avulso so abre checkout com plano ativo e credita uma vez", async () => {
+  const deps = makeDeps();
+  deps.config = { ...deps.config, stripeKey: "sk_test", stripeWebhookSecret: "whsec_teste" };
+  await handle(post("/v1/auth/register", { email: "lia@invente.ai", password: "senha-forte" }), deps);
+  const verify = deps.sent[0].text.match(/token=([^&\s]+)/)?.[1] || "";
+  await handle(post("/v1/auth/verify", { token: verify }), deps);
+  const logged = await handle(post("/v1/auth/login", { email: "lia@invente.ai", password: "senha-forte" }), deps);
+  const cookies = { invente_session: cookieOf(logged.headers["set-cookie"]) };
+  const denied = await handle({ method: "POST", path: "/v1/billing/topup", query: new URLSearchParams(), headers: {}, body: { pack: "p20" }, cookies }, deps);
+  assert.equal(denied.status, 409);
+  const user = await deps.store.findUserByEmail("lia@invente.ai");
+  if (!user) throw new Error("conta");
+  user.plan = "plus";
+  user.plan_status = "active";
+  user.stripe_customer_id = "cus_topup";
+  await deps.store.saveUser(user);
+  await deps.store.savePlatform({ stripe_prices: { "topup:p20": "price_p20" } });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("/checkout/sessions")) {
+      return new Response(JSON.stringify({ id: "cs_topup", url: "https://checkout.stripe.test/topup" }), { status: 200 });
+    }
+    return original(input);
+  }) as typeof fetch;
+  try {
+    const opened = await handle({ method: "POST", path: "/v1/billing/topup", query: new URLSearchParams(), headers: {}, body: { pack: "p20" }, cookies }, deps);
+    assert.equal(opened.status, 200);
+    assert.equal((opened.body as { url: string }).url, "https://checkout.stripe.test/topup");
+    const credits = (opened.body as { quote: { credits: number } }).quote.credits;
+    const paid = await postStripe(deps, {
+      id: "evt_topup",
+      type: "checkout.session.completed",
+      data: { object: { mode: "payment", payment_status: "paid", amount_total: 2000, customer: "cus_topup", client_reference_id: user.id, metadata: { kind: "topup", pack: "p20", credits: String(credits), usd: "20", user_id: user.id } } },
+    });
+    assert.equal(paid.status, 200);
+    assert.equal((await deps.store.findUserById(user.id))?.token_balance, credits);
+    const again = await postStripe(deps, {
+      id: "evt_topup",
+      type: "checkout.session.completed",
+      data: { object: { mode: "payment", payment_status: "paid", amount_total: 2000, customer: "cus_topup", metadata: { kind: "topup", pack: "p20", credits: String(credits), usd: "20", user_id: user.id } } },
+    });
+    assert.equal((again.body as { duplicate?: boolean }).duplicate, true);
+    assert.equal((await deps.store.findUserById(user.id))?.token_balance, credits);
+    assert.equal((await deps.store.findUserById(user.id))?.cycle_credits ?? 0, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+function post(path: string, body: unknown) {
+  return { method: "POST", path, query: new URLSearchParams(), headers: {}, body, cookies: {} };
+}
 
 async function postStripe(deps: ReturnType<typeof makeDeps>, event: unknown) {
   const payload = JSON.stringify(event);

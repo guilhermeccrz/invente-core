@@ -154,7 +154,7 @@ export function compareCommunity(a: Asset, b: Asset): number {
   return a.created_at < b.created_at ? 1 : -1;
 }
 
-export type TokenReason = "geracao" | "estorno" | "credito_manual" | "assinatura" | "ciclo_expirado";
+export type TokenReason = "geracao" | "estorno" | "credito_manual" | "assinatura" | "ciclo_expirado" | "recarga";
 
 export type TokenAdjustment = {
   userId: string;
@@ -345,7 +345,7 @@ export function memoryStore(): Store {
       if (input.delta < 0 && balance + input.delta < 0) return { error: "insuficiente" };
       user.token_balance = balance + input.delta;
       if (input.delta < 0) user.cycle_credits = Math.max(0, (user.cycle_credits ?? 0) + input.delta);
-      if (input.reason === "credito_manual" || input.reason === "assinatura") credits.add(user.id);
+      if (input.reason === "credito_manual" || input.reason === "assinatura" || input.reason === "recarga") credits.add(user.id);
       return { balance: user.token_balance };
     },
     async savePod(pod) {

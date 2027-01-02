@@ -193,13 +193,13 @@ export function offersForPods(pods: { enabled: boolean; workflows: string[] }[],
   return [...manual, ...auto];
 }
 
-/** Referência de pacote. O consumo ainda usa o preço de lista. Não há checkout. */
+/** Referência de pacote avulso. Mais caro que a assinatura, mínimo US$ 20. */
 export function tokenPacks(rates: Rates = defaultRates()) {
   return [
-    { id: "mil", tokens: 1000, usd: money(1000 * rates.tokenUsd), off: 0 },
-    { id: "essencial", tokens: 10000, usd: money(10000 * rates.tokenUsd * 0.9), off: 0.1 },
-    { id: "estudio", tokens: 30000, usd: money(30000 * rates.tokenUsd * 0.8), off: 0.2 },
-  ];
+    { id: "p20", tokens: 1600, usd: money(20), off: 0 },
+    { id: "p50", tokens: 4000, usd: money(50), off: 0 },
+    { id: "p100", tokens: 8000, usd: money(100), off: 0 },
+  ].map((pack) => ({ ...pack, usd: money(pack.usd / Math.max(rates.tokenUsd, 0.01) * rates.tokenUsd) }));
 }
 
 export function pricingHeader(rates: Rates = defaultRates()) {

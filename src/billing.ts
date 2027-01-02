@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { addMonth, findPlan, grantCycle, PLANS, settlePlan, type PlanId, type PlanInterval } from "./plans.js";
+import { findPack, listPackQuotes, quotePack, usdBrlRate, type TopupPackId } from "./topup.js";
 import { notify } from "./email/notify.js";
 import type { AppRequest, AppResponse, Deps } from "./app.js";
 import type { User } from "./store.js";
@@ -8,8 +9,10 @@ type StripeObject = Record<string, unknown>;
 
 export async function routeBilling(req: AppRequest, deps: Deps): Promise<AppResponse | null> {
   const { method, path } = req;
-  if (method === "GET" && path === "/v1/billing/plans") return json(200, { credit_usd: 0.01, plans: PLANS, topup: "em_breve" });
+  if (method === "GET" && path === "/v1/billing/plans") return json(200, { credit_usd: 0.01, plans: PLANS, topup: await listPackQuotes() });
+  if (method === "GET" && path === "/v1/billing/topup") return json(200, await listPackQuotes());
   if (method === "POST" && path === "/v1/billing/checkout") return checkout(req, deps);
+  if (method === "POST" && path === "/v1/billing/topup") return topupCheckout(req, deps);
   if (method === "POST" && path === "/v1/billing/portal") return portal(req, deps);
   if (method === "POST" && path === "/v1/hooks/stripe") return stripeHook(req, deps);
   return null;
@@ -18,6 +21,37 @@ export async function routeBilling(req: AppRequest, deps: Deps): Promise<AppResp
 export async function prepareUser(user: User, deps: Deps): Promise<User> {
   if (settlePlan(user, deps.now())) await deps.store.saveUser(user);
   return user;
+}
+
+async function topupCheckout(req: AppRequest, deps: Deps): Promise<AppResponse> {
+  const user = await currentUser(req, deps);
+  if (!user) return json(401, { error: "sem_sessao" });
+  if (!deps.config.stripeKey) return json(503, { error: "pagamento_nao_configurado" });
+  if (user.billing_frozen) return json(409, { error: "cobranca_suspensa" });
+  if (user.plan_status !== "active") return json(409, { error: "plano_necessario" });
+  const pack = findPack(readString(req.body, "pack"));
+  if (!pack) return json(400, { error: "dados_invalidos" });
+  const quote = quotePack(pack.id, await usdBrlRate());
+  const price = await ensureTopupPrice(deps, pack.id, pack.usd);
+  const customer = await ensureCustomer(deps, user);
+  const session = await stripe(deps.config.stripeKey, "checkout/sessions", {
+    mode: "payment",
+    customer,
+    success_url: `${deps.config.publicAppUrl}/studio/billing?topup=1`,
+    cancel_url: `${deps.config.publicAppUrl}/studio/billing`,
+    client_reference_id: user.id,
+    "line_items[0][price]": price,
+    "line_items[0][quantity]": "1",
+    "metadata[user_id]": user.id,
+    "metadata[kind]": "topup",
+    "metadata[pack]": pack.id,
+    "metadata[credits]": String(quote.credits),
+    "metadata[usd]": String(quote.usd),
+    "metadata[usd_brl]": String(quote.usd_brl),
+  });
+  const url = typeof session.url === "string" ? session.url : "";
+  if (!url) return json(502, { error: "checkout_indisponivel" });
+  return json(200, { url, quote });
 }
 
 async function checkout(req: AppRequest, deps: Deps): Promise<AppResponse> {
@@ -74,6 +108,7 @@ async function stripeHook(req: AppRequest, deps: Deps): Promise<AppResponse> {
   if (await deps.store.hasBillingEvent(eventId)) return json(200, { ok: true, duplicate: true });
   const object = event?.data && typeof event.data === "object" ? (event.data as { object?: StripeObject }).object : undefined;
   if (type === "invoice.paid" && object) await onInvoicePaid(deps, object);
+  if (type === "checkout.session.completed" && object) await onCheckoutPaid(deps, object);
   if ((type === "customer.subscription.updated" || type === "customer.subscription.deleted") && object) await onSubscription(deps, object, type === "customer.subscription.deleted");
   if ((type === "charge.refunded" || type === "charge.dispute.created") && object) await onReversal(deps, object);
   await deps.store.saveBillingEvent(eventId);
@@ -137,6 +172,31 @@ async function onInvoicePaid(deps: Deps, invoice: StripeObject): Promise<void> {
   }
 }
 
+async function onCheckoutPaid(deps: Deps, session: StripeObject): Promise<void> {
+  if (stringOf(session.mode) !== "payment") return;
+  if (stringOf(session.payment_status) && stringOf(session.payment_status) !== "paid") return;
+  const metadata = session.metadata && typeof session.metadata === "object" ? session.metadata as StripeObject : {};
+  if (stringOf(metadata.kind) !== "topup") return;
+  const pack = findPack(stringOf(metadata.pack));
+  const credits = Number(metadata.credits);
+  const usd = Number(metadata.usd);
+  if (!pack || !Number.isInteger(credits) || credits <= 0 || usd !== pack.usd) return;
+  const paid = typeof session.amount_total === "number" ? session.amount_total : 0;
+  if (paid && paid !== pack.usd * 100) return;
+  const userId = stringOf(metadata.user_id) || stringOf(session.client_reference_id);
+  const customer = stringOf(session.customer);
+  const user = (userId ? await deps.store.findUserById(userId) : null) ?? (customer ? await deps.store.findUserByStripeCustomer(customer) : null);
+  if (!user || user.deleted_at) return;
+  await deps.store.adjustTokens({
+    userId: user.id,
+    delta: credits,
+    at: deps.now().toISOString(),
+    reason: "recarga",
+    jobId: null,
+    note: `${pack.id}:${credits}`,
+  });
+}
+
 async function onSubscription(deps: Deps, subscription: StripeObject, deleted: boolean): Promise<void> {
   const customer = stringOf(subscription.customer);
   const user = customer ? await deps.store.findUserByStripeCustomer(customer) : null;
@@ -190,6 +250,29 @@ async function ensureCustomer(deps: Deps, user: User): Promise<string> {
   user.stripe_customer_id = id;
   await deps.store.saveUser(user);
   return id;
+}
+
+async function ensureTopupPrice(deps: Deps, packId: TopupPackId, usd: number): Promise<string> {
+  const platform = ((await deps.store.readPlatform()) || {}) as { stripe_prices?: Record<string, string> };
+  const key = `topup:${packId}`;
+  if (platform.stripe_prices?.[key]) return platform.stripe_prices[key];
+  const product = await stripe(deps.config.stripeKey, "products", {
+    name: `Invente.ai créditos ${packId}`,
+    "metadata[kind]": "topup",
+    "metadata[pack]": packId,
+  });
+  const price = await stripe(deps.config.stripeKey, "prices", {
+    product: stringOf(product.id),
+    currency: "usd",
+    unit_amount: String(usd * 100),
+    "metadata[kind]": "topup",
+    "metadata[pack]": packId,
+  });
+  const priceId = stringOf(price.id);
+  if (!priceId) throw new Error("stripe_price");
+  platform.stripe_prices = { ...(platform.stripe_prices || {}), [key]: priceId };
+  await deps.store.savePlatform(platform);
+  return priceId;
 }
 
 async function ensurePrice(deps: Deps, planId: PlanId, interval: PlanInterval): Promise<string> {
