@@ -54,3 +54,61 @@ test("webhook do Stripe so entra com assinatura valida", () => {
   assert.equal(stripeSignatureOk(payload, `t=${timestamp},v1=${signature}`, secret), true);
   assert.equal(stripeSignatureOk(payload, `t=${timestamp},v1=abcd`, secret), false);
 });
+
+test("assinatura nova avisa o e-mail de cobranca e a renovacao nao", async () => {
+  const deps = makeDeps();
+  deps.config = { ...deps.config, stripeKey: "sk_test", stripeWebhookSecret: "whsec_teste", billingAlertEmail: "guilherme@wedisclaimer.com.br" };
+  await deps.store.saveUser({
+    id: "user-sub",
+    email: "ana@invente.ai",
+    password_hash: null,
+    google_sub: null,
+    email_verified: true,
+    created_at: "2026-12-01T00:00:00.000Z",
+    token_balance: 0,
+    stripe_customer_id: "cus_1",
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("/subscriptions/sub_1")) {
+      return new Response(JSON.stringify({ id: "sub_1", metadata: { plan: "plus", interval: "month", user_id: "user-sub" }, current_period_end: 1800000000 }), { status: 200 });
+    }
+    return original(input);
+  }) as typeof fetch;
+  try {
+    const created = await postStripe(deps, {
+      id: "evt_create",
+      type: "invoice.paid",
+      data: { object: { customer: "cus_1", subscription: "sub_1", billing_reason: "subscription_create", amount_paid: 4900, currency: "usd" } },
+    });
+    assert.equal(created.status, 200);
+    assert.equal(deps.sent.length, 1);
+    assert.equal(deps.sent[0].to, "guilherme@wedisclaimer.com.br");
+    assert.match(deps.sent[0].text, /ana@invente.ai/);
+    assert.match(deps.sent[0].text, /Plus/);
+    const renewed = await postStripe(deps, {
+      id: "evt_cycle",
+      type: "invoice.paid",
+      data: { object: { customer: "cus_1", subscription: "sub_1", billing_reason: "subscription_cycle", amount_paid: 4900, currency: "usd" } },
+    });
+    assert.equal(renewed.status, 200);
+    assert.equal(deps.sent.length, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+async function postStripe(deps: ReturnType<typeof makeDeps>, event: unknown) {
+  const payload = JSON.stringify(event);
+  const timestamp = "1710000000";
+  const signature = createHmac("sha256", deps.config.stripeWebhookSecret).update(`${timestamp}.${payload}`).digest("hex");
+  return handle({
+    method: "POST",
+    path: "/v1/hooks/stripe",
+    query: new URLSearchParams(),
+    headers: { "stripe-signature": `t=${timestamp},v1=${signature}` },
+    body: event,
+    rawBody: payload,
+    cookies: {},
+  }, deps);
+}

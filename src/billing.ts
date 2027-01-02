@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { addMonth, findPlan, grantCycle, PLANS, settlePlan, type PlanId, type PlanInterval } from "./plans.js";
+import { notify } from "./email/notify.js";
 import type { AppRequest, AppResponse, Deps } from "./app.js";
 import type { User } from "./store.js";
 
@@ -89,6 +90,7 @@ async function onInvoicePaid(deps: Deps, invoice: StripeObject): Promise<void> {
   const interval = (stringOf(subscription?.metadata && (subscription.metadata as StripeObject).interval) || user.plan_interval || "month") as PlanInterval;
   const plan = findPlan(planId);
   if (!plan) return;
+  const previousSubscription = user.stripe_subscription_id || "";
   const now = deps.now().toISOString();
   user.plan = plan.id;
   user.plan_interval = interval;
@@ -114,6 +116,25 @@ async function onInvoicePaid(deps: Deps, invoice: StripeObject): Promise<void> {
     jobId: null,
     note: `${plan.id}:${interval}`,
   });
+  const reason = stringOf(invoice.billing_reason);
+  const isNew = reason === "subscription_create" || (!reason && Boolean(subscriptionId) && previousSubscription !== subscriptionId);
+  if (isNew && deps.config.billingAlertEmail) {
+    const paid = typeof invoice.amount_paid === "number" ? invoice.amount_paid : 0;
+    const currency = stringOf(invoice.currency).toUpperCase() || "USD";
+    const amount = `${currency} ${(paid / 100).toFixed(2)}`;
+    try {
+      await notify(deps.mailer, {
+        kind: "subscription",
+        to: deps.config.billingAlertEmail,
+        email: user.email,
+        plan: plan.label,
+        interval,
+        amount,
+      });
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+    }
+  }
 }
 
 async function onSubscription(deps: Deps, subscription: StripeObject, deleted: boolean): Promise<void> {

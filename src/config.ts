@@ -32,6 +32,7 @@ export type Config = {
   adminPassword: string;
   stripeKey: string;
   stripeWebhookSecret: string;
+  billingAlertEmail: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -67,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminPassword: env.ADM_PASS || env.ADMIN_PASSWORD || "",
     stripeKey: env.STRIPE_SECRET_KEY || env.STRIPE_KEY || "",
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || "",
+    billingAlertEmail: (env.BILLING_ALERT_EMAIL || "guilherme@wedisclaimer.com.br").trim().toLowerCase(),
   };
 }
 

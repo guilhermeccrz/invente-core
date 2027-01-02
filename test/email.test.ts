@@ -17,6 +17,21 @@ test("aviso de job usa o texto da invente.ai", () => {
   assert.match(mail.text, /job1/);
 });
 
+test("aviso de assinatura nova vai para o e-mail de cobranca", () => {
+  const mail = renderNotice({
+    kind: "subscription",
+    to: "guilherme@wedisclaimer.com.br",
+    email: "ana@invente.ai",
+    plan: "Plus",
+    interval: "month",
+    amount: "USD 49.00",
+  });
+  assert.equal(mail.to, "guilherme@wedisclaimer.com.br");
+  assert.match(mail.subject, /Plus/);
+  assert.match(mail.text, /ana@invente.ai/);
+  assert.match(mail.text, /USD 49.00/);
+});
+
 test("Resend recebe a chave e nao chama o GCP", async () => {
   let called = "";
   const mailer = resendMailer("re_test", "Invente <nao-responda@invente.ai>", async (url, init) => {

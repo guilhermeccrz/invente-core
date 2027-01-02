@@ -112,6 +112,27 @@ test("esqueci a senha nao revela conta inexistente", async () => {
   assert.equal(deps.sent.length, 0);
 });
 
+test("recuperar senha troca a senha pelo link de redefinir", async () => {
+  const deps = makeDeps();
+  await handle(post("/v1/auth/register", { email: "bia@invente.ai", password: "senha-forte" }), deps);
+  const verify = deps.sent[0].text.match(/token=([^&\s]+)/)?.[1] || "";
+  await handle(post("/v1/auth/verify", { token: verify }), deps);
+  const forgot = await handle(post("/v1/auth/forgot", { email: "bia@invente.ai" }), deps);
+  assert.equal(forgot.status, 202);
+  assert.match(deps.sent[1].text, /\/redefinir\?token=/);
+  const token = deps.sent[1].text.match(/token=([^&\s]+)/)?.[1] || "";
+  const short = await handle(post("/v1/auth/reset", { token, password: "curta" }), deps);
+  assert.equal(short.status, 400);
+  const reset = await handle(post("/v1/auth/reset", { token, password: "senha-nova" }), deps);
+  assert.equal(reset.status, 200);
+  const oldLogin = await handle(post("/v1/auth/login", { email: "bia@invente.ai", password: "senha-forte" }), deps);
+  assert.equal(oldLogin.status, 401);
+  const newLogin = await handle(post("/v1/auth/login", { email: "bia@invente.ai", password: "senha-nova" }), deps);
+  assert.equal(newLogin.status, 200);
+  const reused = await handle(post("/v1/auth/reset", { token, password: "outra-senha" }), deps);
+  assert.equal(reused.status, 400);
+});
+
 test("job fica na fila e o worker grava so em invente.ai", async () => {
   const deps = makeDeps();
   await handle(post("/v1/auth/register", { email: "ana@invente.ai", password: "senha-forte" }), deps);

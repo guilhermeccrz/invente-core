@@ -28,6 +28,18 @@ export function resetTemplate(link: string): RenderedMail {
   });
 }
 
+export function subscriptionTemplate(input: { email: string; plan: string; interval: string; amount: string }): RenderedMail {
+  const cycle = input.interval === "year" ? "anual" : "mensal";
+  return layout({
+    subject: `Nova assinatura na invente.ai: ${input.plan}`,
+    eyebrow: "ASSINATURA",
+    title: "Nova assinatura paga",
+    text: `Uma assinatura nova foi paga.\nConta: ${input.email}\nPlano: ${input.plan} ${cycle}\nValor: ${input.amount}`,
+    paragraphs: [`Conta: ${input.email}`, `Plano: ${input.plan} ${cycle}`, `Valor: ${input.amount}`],
+    footnote: "Este aviso sai quando o Stripe confirma o primeiro pagamento da assinatura.",
+  });
+}
+
 export function jobReadyTemplate(jobId: string, link: string): RenderedMail {
   return layout({
     subject: "Sua geração na invente.ai está pronta",
