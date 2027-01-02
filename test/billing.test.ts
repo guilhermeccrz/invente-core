@@ -120,6 +120,9 @@ test("pacote avulso so abre checkout com plano ativo e credita uma vez", async (
   await deps.store.savePlatform({ stripe_prices: { "topup:p20": "price_p20" } });
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("/prices/price_p20")) {
+      return new Response(JSON.stringify({ id: "price_p20", type: "one_time", unit_amount: 2000, currency: "usd", recurring: null }), { status: 200 });
+    }
     if (String(input).includes("/checkout/sessions")) {
       return new Response(JSON.stringify({ id: "cs_topup", url: "https://checkout.stripe.test/topup" }), { status: 200 });
     }
@@ -145,6 +148,56 @@ test("pacote avulso so abre checkout com plano ativo e credita uma vez", async (
     assert.equal((again.body as { duplicate?: boolean }).duplicate, true);
     assert.equal((await deps.store.findUserById(user.id))?.token_balance, credits);
     assert.equal((await deps.store.findUserById(user.id))?.cycle_credits ?? 0, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+
+test("pacote avulso cria Additional Package com preco unico", async () => {
+  const deps = makeDeps();
+  deps.config = { ...deps.config, stripeKey: "sk_test", stripeWebhookSecret: "whsec_teste" };
+  await handle(post("/v1/auth/register", { email: "nara@invente.ai", password: "senha-forte" }), deps);
+  const verify = deps.sent[0].text.match(/token=([^&\s]+)/)?.[1] || "";
+  await handle(post("/v1/auth/verify", { token: verify }), deps);
+  const logged = await handle(post("/v1/auth/login", { email: "nara@invente.ai", password: "senha-forte" }), deps);
+  const cookies = { invente_session: cookieOf(logged.headers["set-cookie"]) };
+  const user = await deps.store.findUserByEmail("nara@invente.ai");
+  if (!user) throw new Error("conta");
+  user.plan = "standard";
+  user.plan_status = "active";
+  user.stripe_customer_id = "cus_pack";
+  await deps.store.saveUser(user);
+  const calls: { url: string; body: string }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const raw = init?.body;
+    const body = typeof raw === "string" ? raw : raw instanceof URLSearchParams ? raw.toString() : "";
+    calls.push({ url, body });
+    if (url.includes("/products")) {
+      if ((init?.method || "GET") === "GET") return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response(JSON.stringify({ id: "prod_additional", name: "Additional Package" }), { status: 200 });
+    }
+    if (url.includes("/prices")) {
+      if ((init?.method || "GET") === "GET") return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response(JSON.stringify({ id: "price_additional_p20", type: "one_time", unit_amount: 2000, currency: "usd" }), { status: 200 });
+    }
+    if (url.includes("/checkout/sessions")) {
+      return new Response(JSON.stringify({ id: "cs_pack", url: "https://checkout.stripe.test/pack" }), { status: 200 });
+    }
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const opened = await handle({ method: "POST", path: "/v1/billing/topup", query: new URLSearchParams(), headers: {}, body: { pack: "p20" }, cookies }, deps);
+    assert.equal(opened.status, 200);
+    const product = calls.find((call) => call.url.endsWith("/products") && call.body.includes("name="));
+    const price = calls.find((call) => call.url.endsWith("/prices") && call.body.includes("unit_amount="));
+    const checkout = calls.find((call) => call.url.includes("/checkout/sessions"));
+    assert.equal(Boolean(product?.body.includes("name=Additional+Package") || product?.body.includes("name=Additional%20Package")), true);
+    assert.equal(price?.body.includes("recurring"), false);
+    assert.equal(checkout?.body.includes("mode=payment"), true);
+    assert.equal(checkout?.body.includes("mode=subscription"), false);
   } finally {
     globalThis.fetch = original;
   }

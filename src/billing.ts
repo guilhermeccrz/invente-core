@@ -252,26 +252,66 @@ async function ensureCustomer(deps: Deps, user: User): Promise<string> {
   return id;
 }
 
+const TOPUP_PRODUCT_NAME = "Additional Package";
+
 async function ensureTopupPrice(deps: Deps, packId: TopupPackId, usd: number): Promise<string> {
   const platform = ((await deps.store.readPlatform()) || {}) as { stripe_prices?: Record<string, string> };
   const key = `topup:${packId}`;
-  if (platform.stripe_prices?.[key]) return platform.stripe_prices[key];
-  const product = await stripe(deps.config.stripeKey, "products", {
-    name: `Invente.ai créditos ${packId}`,
-    "metadata[kind]": "topup",
-    "metadata[pack]": packId,
-  });
-  const price = await stripe(deps.config.stripeKey, "prices", {
-    product: stringOf(product.id),
-    currency: "usd",
-    unit_amount: String(usd * 100),
-    "metadata[kind]": "topup",
-    "metadata[pack]": packId,
-  });
-  const priceId = stringOf(price.id);
-  if (!priceId) throw new Error("stripe_price");
+  const cached = platform.stripe_prices?.[key];
+  if (cached && await isOneTimeTopupPrice(deps, cached, usd)) return cached;
+  const product = await ensureTopupProduct(deps);
+  const priceId = await findOrCreateTopupPrice(deps, product, packId, usd);
   platform.stripe_prices = { ...(platform.stripe_prices || {}), [key]: priceId };
   await deps.store.savePlatform(platform);
+  return priceId;
+}
+
+async function isOneTimeTopupPrice(deps: Deps, priceId: string, usd: number): Promise<boolean> {
+  const price = await stripeGet(deps.config.stripeKey, `prices/${priceId}`);
+  return stringOf(price.id) === priceId
+    && stringOf(price.type) === "one_time"
+    && !price.recurring
+    && Number(price.unit_amount) === usd * 100
+    && stringOf(price.currency) === "usd";
+}
+
+async function ensureTopupProduct(deps: Deps): Promise<string> {
+  const products = await stripeList(deps.config.stripeKey, "products?limit=100&active=true");
+  const found = products.find((item) => stringOf(item.name) === TOPUP_PRODUCT_NAME);
+  const existing = found ? stringOf(found.id) : "";
+  if (existing) return existing;
+  const created = await stripe(deps.config.stripeKey, "products", {
+    name: TOPUP_PRODUCT_NAME,
+    "metadata[kind]": "topup",
+  });
+  const id = stringOf(created.id);
+  if (!id) throw new Error("stripe_product");
+  return id;
+}
+
+async function findOrCreateTopupPrice(deps: Deps, productId: string, packId: TopupPackId, usd: number): Promise<string> {
+  const prices = await stripeList(deps.config.stripeKey, `prices?product=${encodeURIComponent(productId)}&limit=100&active=true`);
+  const found = prices.find((item) => {
+    const metadata = item.metadata && typeof item.metadata === "object" ? item.metadata as StripeObject : {};
+    return stringOf(item.type) === "one_time"
+      && !item.recurring
+      && Number(item.unit_amount) === usd * 100
+      && stringOf(item.currency) === "usd"
+      && stringOf(metadata.pack) === packId;
+  });
+  const existing = found ? stringOf(found.id) : "";
+  if (existing) return existing;
+  const created = await stripe(deps.config.stripeKey, "prices", {
+    product: productId,
+    currency: "usd",
+    unit_amount: String(usd * 100),
+    nickname: `${TOPUP_PRODUCT_NAME} US$ ${usd}`,
+    "metadata[kind]": "topup",
+    "metadata[pack]": packId,
+  });
+  if (created.recurring || (stringOf(created.type) && stringOf(created.type) !== "one_time")) throw new Error("stripe_price");
+  const priceId = stringOf(created.id);
+  if (!priceId) throw new Error("stripe_price");
   return priceId;
 }
 
@@ -315,6 +355,11 @@ async function stripe(key: string, path: string, params: Record<string, string>)
 async function stripeGet(key: string, path: string): Promise<StripeObject> {
   const response = await fetch(`https://api.stripe.com/v1/${path}`, { headers: { authorization: `Bearer ${key}` } });
   return await response.json() as StripeObject;
+}
+
+async function stripeList(key: string, path: string): Promise<StripeObject[]> {
+  const json = await stripeGet(key, path);
+  return Array.isArray(json.data) ? json.data as StripeObject[] : [];
 }
 
 export function stripeSignatureOk(payload: string, header: string, secret: string): boolean {
