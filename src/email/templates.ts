@@ -20,11 +20,11 @@ export function resetTemplate(link: string): RenderedMail {
     subject: "Redefina sua senha na invente.ai",
     eyebrow: "SEU ESTÚDIO CRIATIVO",
     title: "Escolha uma senha nova",
-    text: `Para escolher uma senha nova, abra:\n${link}\n\nO link expira em uma hora.`,
-    paragraphs: ["Recebemos um pedido para redefinir a senha da sua conta. O link expira em uma hora."],
+    text: `Para escolher uma senha nova, abra:\n${link}\n\nSe você entrou com Google, este link cria a primeira senha. O link expira em uma hora.`,
+    paragraphs: ["Recebemos um pedido para redefinir a senha da sua conta. Se você entrou com Google, este link cria a primeira senha. O link expira em uma hora."],
     action: "Redefinir senha",
     link,
-    footnote: "Se você não pediu isso, pode deixar este e-mail de lado. A senha atual continua valendo.",
+    footnote: "Se você não pediu isso, ignore este e-mail.",
   });
 }
 

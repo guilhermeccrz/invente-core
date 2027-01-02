@@ -17,6 +17,15 @@ test("aviso de job usa o texto da invente.ai", () => {
   assert.match(mail.text, /job1/);
 });
 
+test("redefinir senha tambem serve para conta do Google", () => {
+  const mail = renderNotice({ kind: "reset", to: "ana@invente.ai", link: "https://invente.ai/redefinir?token=abc" });
+  assert.equal(mail.to, "ana@invente.ai");
+  assert.match(mail.subject, /senha/);
+  assert.match(mail.text, /Google/);
+  assert.match(mail.html, /Google/);
+  assert.match(mail.text, /\/redefinir\?token=abc/);
+});
+
 test("aviso de assinatura nova vai para o e-mail de cobranca", () => {
   const mail = renderNotice({
     kind: "subscription",

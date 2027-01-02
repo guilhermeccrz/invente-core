@@ -133,6 +133,38 @@ test("recuperar senha troca a senha pelo link de redefinir", async () => {
   assert.equal(reused.status, 400);
 });
 
+test("conta do Google cria a primeira senha pelo mesmo link de redefinir", async () => {
+  const deps = makeDeps();
+  deps.config = { ...deps.config, googleClientId: "google-client" };
+  const start = await handle(get("/v1/auth/google/start"), deps);
+  assert.equal(start.status, 302);
+  const state = start.headers["set-cookie"]?.match(/invente_google_state=([^;]+)/)?.[1] || "";
+  const created = await handle(get("/v1/auth/google/callback", { code: "ok", state }, { invente_google_state: state }), deps);
+  assert.equal(created.status, 302);
+  const googleUser = await deps.store.findUserByEmail("ana@invente.ai");
+  assert.equal(googleUser?.password_hash, null);
+  assert.equal(googleUser?.google_sub, "google-sub");
+  const blocked = await handle(post("/v1/auth/login", { email: "ana@invente.ai", password: "qualquer-senha" }), deps);
+  assert.equal(blocked.status, 401);
+  const forgot = await handle(post("/v1/auth/forgot", { email: "ana@invente.ai" }), deps);
+  assert.equal(forgot.status, 202);
+  assert.equal(deps.sent.length, 1);
+  assert.equal(deps.sent[0].to, "ana@invente.ai");
+  assert.match(deps.sent[0].text, /\/redefinir\?token=/);
+  const token = deps.sent[0].text.match(/token=([^&\s]+)/)?.[1] || "";
+  const reset = await handle(post("/v1/auth/reset", { token, password: "senha-nova" }), deps);
+  assert.equal(reset.status, 200);
+  const passwordLogin = await handle(post("/v1/auth/login", { email: "ana@invente.ai", password: "senha-nova" }), deps);
+  assert.equal(passwordLogin.status, 200);
+  const startAgain = await handle(get("/v1/auth/google/start"), deps);
+  const stateAgain = startAgain.headers["set-cookie"]?.match(/invente_google_state=([^;]+)/)?.[1] || "";
+  const googleAgain = await handle(get("/v1/auth/google/callback", { code: "ok", state: stateAgain }, { invente_google_state: stateAgain }), deps);
+  assert.equal(googleAgain.status, 302);
+  const after = await deps.store.findUserByEmail("ana@invente.ai");
+  assert.ok(after?.password_hash);
+  assert.equal(after?.google_sub, "google-sub");
+});
+
 test("job fica na fila e o worker grava so em invente.ai", async () => {
   const deps = makeDeps();
   await handle(post("/v1/auth/register", { email: "ana@invente.ai", password: "senha-forte" }), deps);
@@ -831,4 +863,8 @@ function task(jobId: string) {
 
 function post(path: string, body: unknown) {
   return { method: "POST", path, query: new URLSearchParams(), headers: {}, body, cookies: {} };
+}
+
+function get(path: string, query: Record<string, string> = {}, cookies: Record<string, string> = {}) {
+  return { method: "GET", path, query: new URLSearchParams(query), headers: {}, body: undefined, cookies };
 }
